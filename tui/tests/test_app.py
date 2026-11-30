@@ -589,6 +589,8 @@ def crowd(app: SynthicApp) -> None:
     board.feed("root", "agent_start", "lead: go")
     board.feed("a1", "agent_start", "apex: part")
     board.feed("a1", "question", "a1-q1: which one?")
+    board.feed("root", "tool_start", "sh: sleep 9")
+    board.feed("root", "tool_end", "sh job j1 running in 1.0s")
     board.measure("root", 0.5, 3, 4200)
     app.state, app.started, app.run_id = "working", time.monotonic(), "20260101-abcdef"
     app.refresh_status()
@@ -597,7 +599,7 @@ def crowd(app: SynthicApp) -> None:
 @pytest.mark.parametrize("width", [80, 120, 280])
 def test_the_status_line_holds_the_tabs_and_gives_up_items_in_a_fixed_order(world: tuple[Path, Any], width: int) -> None:
     project, load = world
-    marks = {"run": "run 2026", "agents": "agents", "steps": "steps", "context": "context", "model": "test", "cost": " $", "waiting": "◆"}
+    marks = {"run": "run 2026", "agents": "agents", "steps": "steps", "context": "context", "model": "test", "cost": " $", "jobs": "1 job running", "waiting": "◆"}
 
     async def scenario() -> None:
         app = SynthicApp(project, load, None)
