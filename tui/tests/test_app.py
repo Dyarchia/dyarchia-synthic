@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import asyncio
 import re
+import sys
 import time
 from pathlib import Path
 from types import SimpleNamespace
@@ -13,14 +14,14 @@ import pytest
 from textual.events import Click
 from textual.widgets import Input, OptionList, Static
 
-from synthic import __version__
+from synthic import __version__, proc
 from synthic.cli import TUI_DEFAULTS
 from synthic.policy import LoadedPolicy, deep_merge, load_policy
 from synthic.testing import ScriptedProvider, reply, text, tool_use
 from synthic_tui.app import COMMANDS, STATUS_DROPS, SynthicApp
 from synthic_tui.board import Board, Step
 from synthic_tui.theme import SPACE
-from synthic_tui.views import VIEWS, AgentCard, FleetColumn, Row, Stream
+from synthic_tui.views import VIEWS, AgentCard, Entry, FleetColumn, Row, Stream
 
 POLICY = """
 initial_role = "lead"
@@ -774,5 +775,151 @@ def test_slash_instructions_is_refused_while_a_run_is_working_like_slash_model(w
             await send(pilot, "/model other")
             assert said(app, "A run is working: /stop it before /model.")
             assert "instructions" in COMMANDS
+
+    asyncio.run(scenario())
+
+
+def rows_text(app: SynthicApp, key: str) -> str:
+    view = app.query_one(f"#{key}")
+    if key == "ledger":
+        return "\n".join(str(row.render()) for row in view.query(Row))
+    return "\n".join(str(entry.render()) for entry in view.query(Entry))
+
+
+def test_a_running_call_ticks_in_every_view_and_only_its_row_is_drawn(
+    world: tuple[Path, Any], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    project, load = world
+    drawn: list[int] = []
+    original_update, original_refresh = Entry.update, Row.refresh
+
+    def update(self: Entry, *args: Any, **more: Any) -> Any:
+        drawn.append(self.step.n)
+        return original_update(self, *args, **more)
+
+    def refresh(self: Row, *args: Any, **more: Any) -> Any:
+        drawn.append(self.step.n)
+        return original_refresh(self, *args, **more)
+
+    monkeypatch.setattr(Entry, "update", update)
+    monkeypatch.setattr(Row, "refresh", refresh)
+
+    async def scenario() -> None:
+        app = SynthicApp(project, load, None)
+        async with app.run_test(size=(120, 35)) as pilot:
+            board, clock = app.board, [1000.0]
+            board.now = lambda: clock[0]
+            board.said("go")
+            board.feed("root", "agent_start", "lead: go")
+            board.feed("root", "tool_start", "edit: a.txt")
+            board.feed("root", "tool_end", "edit ok in 0.1s")
+            board.feed("root", "tool_start", "sh: sleep 300")
+            running = step(app, "tool", "sleep 300")
+            app.state = "working"
+            for key in ("column", "panes", "fleet", "ledger"):
+                await send(pilot, f"/view {key}")
+                await pilot.pause(0.1)
+                clock[0] = 1000.0
+                app.tick()
+                await pilot.pause(0.05)
+                assert re.search(r"running[ ]+0s", rows_text(app, key)), key
+                clock[0] += 7
+                events, drawn[:] = [], []
+                board.listen(lambda event, subject: events.append((event, subject)))
+                app.tick()
+                await pilot.pause(0.05)
+                assert events == [("change", running)], key
+                assert set(drawn) == {running.n}, (key, drawn)
+                assert re.search(r"running[ ]+7s", rows_text(app, key)), key
+                assert "sh 7s" in status(app), key
+                clock[0] += 65
+                app.tick()
+                await pilot.pause(0.05)
+                assert re.search(r"running[ ]+1:12", rows_text(app, key)), key
+                board._listeners.pop()
+            clock[0] = 1000.0 + 9.4
+            board.feed("root", "tool_end", "sh ok in 9.4s")
+            await pilot.pause(0.05)
+            events, drawn[:] = [], []
+            app.tick()
+            await pilot.pause(0.05)
+            assert drawn == [] and running.result == "ok" and running.seconds == 9.4
+            assert "9,4s" in rows_text(app, "ledger") and "running" not in rows_text(app, "ledger")
+            assert "sh " not in status(app)
+
+    asyncio.run(scenario())
+
+
+def test_a_command_moved_to_a_job_says_so_and_settles_when_the_job_ends(world: tuple[Path, Any]) -> None:
+    project, load = world
+    program = "import time; print('compiling', flush=True); print('half way', flush=True); time.sleep(4)"
+    command = f'"{Path(sys.executable).as_posix()}" -c "{program}"'
+    if "powershell" in Path(proc.shell_argv(load().policy.environment)[0]).name.lower():
+        command = f"& {command}"
+    provider = ScriptedProvider(
+        [reply(tool_use("sh", {"command": command, "timeout": 1})), reply(tool_use("job", {"action": "wait", "job": "j1"})), done("Ok.")]
+    )
+
+    async def scenario() -> None:
+        app = SynthicApp(project, load, lambda: provider)
+        async with app.run_test(size=(120, 35)) as pilot:
+            await send(pilot, "build it")
+            for _ in range(200):
+                await pilot.pause(0.05)
+                if (found := [s for s in app.board.steps if s.kind == "tool" and s.job]) and found[0].result.endswith("running"):
+                    break
+            shell = found[0]
+            assert shell.result == "job j1 running" and not shell.error
+            await pilot.pause(0.1)
+            assert "1 job running" in status(app)
+            assert "still running as job j1 after 1,0s" in rows_text(app, "column")
+            await send(pilot, "/view ledger")
+            await pilot.pause(0.1)
+            assert "job j1 running" in rows_text(app, "ledger")
+            await settle(app, pilot)
+            assert not app.board.jobbed() and shell.result == "job j1 exited"
+            assert "job" not in status(app).replace("jobs", "")
+
+    asyncio.run(scenario())
+
+
+def test_the_last_line_of_output_is_read_from_the_end_of_the_file(tmp_path: Path) -> None:
+    from synthic_tui.app import last_line
+
+    log = tmp_path / "out.txt"
+    assert last_line(log) == ""
+    log.write_bytes(b"x" * 5000 + b"\nbuilding 40%\r\nbuilding 60%\r\n\n  ")
+    assert last_line(log) == "building 60%"
+
+
+def test_a_slow_command_is_seen_ticking_with_its_last_line_and_settles_to_its_time(world: tuple[Path, Any]) -> None:
+    project, load = world
+    program = "import time; print('step one', flush=True); time.sleep(3.2)"
+    command = f'"{Path(sys.executable).as_posix()}" -c "{program}"'
+    if "powershell" in Path(proc.shell_argv(load().policy.environment)[0]).name.lower():
+        command = f"& {command}"
+    provider = ScriptedProvider([reply(tool_use("sh", {"command": command})), done("Ok.")])
+
+    async def scenario() -> None:
+        app = SynthicApp(project, load, lambda: provider)
+        async with app.run_test(size=(120, 35)) as pilot:
+            await send(pilot, "run it")
+            seen: list[str] = []
+            for _ in range(120):
+                await pilot.pause(0.05)
+                running = [s for s in app.board.steps if s.kind == "tool" and s.result == "running"]
+                if running and (line := rows_text(app, "column").splitlines()[-1]) and line not in seen:
+                    seen.append(line)
+                if len(seen) >= 3 and running and running[0].tail:
+                    break
+            assert [re.search(r"running (\d+)s", line) is not None for line in seen] == [True] * len(seen)
+            ages = [int(re.search(r"running (\d+)s", line).group(1)) for line in seen]
+            assert len(ages) >= 3 and ages == sorted(ages) and ages[-1] > ages[0]
+            assert "step one" in seen[-1] and "step one" in status(app) + seen[-1]
+            await settle(app, pilot)
+            final = step(app, "tool", "time.sleep").seconds
+            assert final is not None and final >= 3.0
+            last = rows_text(app, "column").splitlines()[-2]
+            assert "running" not in last and f"ok in {final:.1f}".replace(".", ",") in last
 
     asyncio.run(scenario())

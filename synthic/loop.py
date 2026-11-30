@@ -1319,7 +1319,8 @@ class Agent:
         entry = self.context.cap(call, output)
         self._journal_result(call.id, call.name, entry, seconds)
         code = output.meta.get("exit_code")
-        state = "error" if entry.is_error else f"exit {code}" if code else "ok"
+        job = output.meta.get("job") if call.name == "sh" else None
+        state = "error" if entry.is_error else f"job {job} running" if job else f"exit {code}" if code else "ok"
         self.runtime.output(self.id, "tool_end", f"{call.name} {state} in {seconds:.1f}s")
         return entry
 

@@ -20,11 +20,13 @@ from textual.message import Message
 from textual.widget import Widget
 from textual.widgets import Rule, Static
 
-from .board import LIVE, ROOT, AgentView, Board, Step
+from .board import LIVE, ROOT, AgentView, Board, Step, ticking
 from .theme import elapsed, money, number, seconds, state_mark
 
 VIEWS = {"column": "Column", "panes": "Panes", "fleet": "Fleet", "ledger": "Ledger"}
 SHOWN = 400
+TAIL = 60
+"""Characters of the last output line shown beside a running command."""
 """Steps a list keeps on screen; older ones stay in the journal and in ``synthic show``."""
 BARS = " ▁▂▃▄▅▆▇█"
 
@@ -112,14 +114,19 @@ def brief(line: str) -> str:
     return " ".join("…/" + word.rsplit("/", 1)[1] if word.count("/") > 1 else word for word in line.split(" "))
 
 
-def outcome(step: Step, tokens: dict[str, str]) -> Text:
+def outcome(step: Step, tokens: dict[str, str], now: float) -> Text:
+    """How a tool call stands: its age while it runs, that it went on as a job, or how it ended."""
     if step.result == "running":
-        return Text("running", style=tokens["tide"])
+        return Text(f"running {ticking(now - step.ts)}", style=tokens["tide"])
+    if step.job:
+        if step.result.endswith("running"):
+            return Text(f"still running as job {step.job} after {seconds(step.seconds or 0.0)}", style=tokens["sun"])
+        return Text(step.result, style=tokens["ink-muted"])
     took = f" in {seconds(step.seconds)}" if step.seconds is not None else ""
     return Text(f"{step.result}{took}", style=tokens["down" if step.error else "ink-muted"])
 
 
-def body(step: Step, tokens: dict[str, str], who: str = "", plain: bool = False) -> RenderableType:
+def body(step: Step, tokens: dict[str, str], who: str = "", plain: bool = False, now: float = 0.0) -> RenderableType:
     """One step as an entry of a conversation."""
     ink, muted = tokens["ink"], tokens["ink-muted"]
     lead = Text(f"{who}  ", style=muted) if who else Text()
@@ -132,7 +139,9 @@ def body(step: Step, tokens: dict[str, str], who: str = "", plain: bool = False)
             return Prose(step.text, tokens)
         case "tool":
             dot = tokens["tide"] if step.result == "running" else muted
-            line = Text.assemble(lead, ("● ", dot), (brief(step.text) if plain else step.text, muted), "  ", outcome(step, tokens))
+            line = Text.assemble(lead, ("● ", dot), (brief(step.text) if plain else step.text, muted), "  ", outcome(step, tokens, now))
+            if step.tail and step.result == "running":
+                line.append("  " + cut(step.tail, TAIL), style=tokens["ink-faint"])
             return line
         case "question":
             open_ = step.result == "waiting"
@@ -186,7 +195,7 @@ class Stream(VerticalScroll):
     def _body(self, step: Step) -> RenderableType:
         several = self.agent_id is None and len(self.board.agents) > 1
         who = name_of(self.board, step.agent) if several and step.agent != ROOT else ""
-        return body(step, self.app.tokens, who, self.plain)
+        return body(step, self.app.tokens, who, self.plain, self.board.now())
 
     def rebuild(self, agent_id: str | None = None) -> None:
         self.agent_id = agent_id
@@ -606,7 +615,7 @@ class FleetView(View):
         self.query_one(Totals).refresh()
 
 
-COLUMNS = (("TIME", 5, False), ("AGENT", 8, False), ("STEP", 4, True), ("ACTION", 0, False), ("RESULT", 7, False), ("TOOK", 6, True), ("COST", 7, True))
+COLUMNS = (("TIME", 5, False), ("AGENT", 8, False), ("STEP", 4, True), ("ACTION", 0, False), ("RESULT", 14, False), ("TOOK", 6, True), ("COST", 7, True))
 FIXED = sum(size for _, size, _ in COLUMNS) + 2 * (len(COLUMNS) - 1)
 
 
@@ -643,8 +652,11 @@ class Row(Widget):
         first = brief(first) if step.kind == "tool" else first
         action = {"user": "> " + first, "question": "◆ " + first, "note": "! " + first}.get(step.kind, first)
         result, tone = step.result, muted
+        took = seconds(step.seconds) if step.seconds is not None else ""
         if step.kind == "tool" and step.result == "running":
-            tone = tokens["tide"]
+            tone, took = tokens["tide"], ticking(self.board.now() - step.ts)
+        elif step.job and step.result.endswith("running"):
+            tone = tokens["sun"]
         elif step.kind == "question" and step.result == "waiting":
             tone = tokens["clay"]
         elif step.kind == "end":
@@ -657,7 +669,7 @@ class Row(Widget):
             (str(step.n), muted),
             (action, ink if step.kind in ("user", "text", "question", "end") else muted),
             (result, tone),
-            (seconds(step.seconds) if step.seconds is not None else "", muted),
+            (took, muted),
             (money(step.cost) if step.cost else "", ink),
         ])
 

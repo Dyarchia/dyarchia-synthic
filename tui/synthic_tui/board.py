@@ -23,13 +23,23 @@ LIVE = ("working", "waiting")
 Listener = Callable[[str, Any], None]
 
 
+def ticking(value: float) -> str:
+    """The age of something still running: whole seconds, then a minute clock from the first minute."""
+    whole = max(0, int(value))
+    if whole < 60:
+        return f"{whole}s"
+    hours, rest = divmod(whole, 3600)
+    return f"{hours}:{rest // 60:02d}:{rest % 60:02d}" if hours else f"{rest // 60}:{rest % 60:02d}"
+
+
 @dataclass
 class Step:
     """One thing an agent did or was told: a row of the ledger and an entry of a conversation.
 
     ``kind`` is ``user``, ``text`` (the model speaking), ``tool``, ``question``, ``note`` or ``end``.
-    ``result`` is ``running``, ``ok``, ``error`` or ``exit N`` for a tool, ``waiting`` or ``answered``
-    for a question, and the final status for an ``end``.
+    ``result`` is ``running``, ``ok``, ``error``, ``exit N`` or ``job J running`` (a command the engine moved
+    to a background job) for a tool, ``waiting`` or ``answered`` for a question, and the final status for an
+    ``end``. ``tail`` is the last line of output of a command that is running, when the interface could read it.
     """
 
     n: int
@@ -47,6 +57,13 @@ class Step:
     ref: str = ""
     """The id of a question, so the answer can be written without looking it up."""
     fetched: bool = False
+    tail: str = ""
+
+    @property
+    def job(self) -> str:
+        """The id of the background job this tool call became, or ``""``."""
+        words = self.result.split()
+        return words[1] if len(words) == 3 and words[0] == "job" else ""
 
 
 @dataclass
@@ -74,6 +91,9 @@ class Board:
         self._speaking: dict[str, Step] = {}
         self._pending: dict[tuple[str, str], list[Step]] = {}
         self._billed: dict[str, float] = {}
+        self._jobbed: list[Step] = []
+        self.now: Callable[[], float] = time.time
+        """The clock the interface reads, so a test can move it."""
 
     def listen(self, listener: Listener) -> None:
         self._listeners.append(listener)
@@ -90,6 +110,7 @@ class Board:
         self._speaking.clear()
         self._pending.clear()
         self._billed.clear()
+        self._jobbed.clear()
         self.started, self.run_dir = 0.0, None
         self.tell("reset")
 
@@ -104,11 +125,32 @@ class Board:
             self.tell("agent", view)
         return view
 
+    def running(self) -> list[Step]:
+        """The tool calls that have started and not ended, oldest first."""
+        return sorted((step for steps in self._pending.values() for step in steps), key=lambda step: step.n)
+
+    def jobbed(self) -> list[Step]:
+        """The tool calls the engine moved to a background job that were last seen running."""
+        return list(self._jobbed)
+
+    def progress(self, step: Step, tail: str) -> None:
+        """Tell the views that a running step has a new last line of output."""
+        if step.tail != tail:
+            step.tail = tail
+            self.tell("change", step)
+
+    def settle_job(self, step: Step, state: str) -> None:
+        """A background job is no longer running: the step that started it says how it ended."""
+        if step in self._jobbed:
+            self._jobbed.remove(step)
+            step.result = f"job {step.job} {state}"
+            self.tell("change", step)
+
     def waiting(self) -> list[Step]:
         return [step for step in self.steps if step.kind == "question" and step.result == "waiting"]
 
     def _add(self, agent_id: str, kind: str, text: str, ts: float | None = None, **more: Any) -> Step:
-        step = Step(len(self.steps) + 1, time.time() if ts is None else ts, agent_id, kind, text, **more)
+        step = Step(len(self.steps) + 1, self.now() if ts is None else ts, agent_id, kind, text, **more)
         if not self.steps:
             self.started = step.ts
         self.steps.append(step)
@@ -188,7 +230,10 @@ class Board:
                     step = waiting.pop(0)
                     outcome, _, took = text.partition(" ")[2].rpartition(" in ")
                     step.result = outcome or "ok"
-                    step.error = not step.result.startswith("ok")
+                    step.error = not step.result.startswith(("ok", "job "))
+                    step.tail = ""
+                    if step.job:
+                        self._jobbed.append(step)
                     step.seconds = float(took.rstrip("s")) if took.rstrip("s").replace(".", "").isdigit() else None
                     self.tell("change", step)
             case "tool_start" | "tool_end":
@@ -220,6 +265,9 @@ class Board:
     def ended(self, status: str, summary: str) -> None:
         """The run ended: the root has no ``agent_end`` step of its own, its delivery is written here."""
         self._close(ROOT)
+        if status != "replied":
+            for step in self.jobbed():
+                self.settle_job(step, "ended")
         if status != "replied":
             self._add(ROOT, "end", summary, result=status, error=status != "delivered")
         for view in self.agents.values():
@@ -314,7 +362,11 @@ class Board:
                 lines.append(("muted", ""))
             lines += [("down" if step.error else "ink", line) for line in step.detail.splitlines()]
         elif step.result == "running":
-            lines.append(("muted", "running"))
+            lines.append(("muted", f"running {ticking(self.now() - step.ts)}"))
+            if step.tail:
+                lines.append(("muted", step.tail))
+        elif step.job and step in self._jobbed:
+            lines.append(("muted", f"still running as job {step.job}"))
         return lines
 
     def _fetch(self, step: Step) -> None:

@@ -38,7 +38,7 @@ from synthic.policy import LoadedPolicy, deep_merge
 from synthic.transcript import markdown
 from synthic.types import Provider
 
-from .board import LIVE, ROOT, Board, Step
+from .board import LIVE, ROOT, Board, Step, ticking
 from .theme import THEMES, elapsed, money, number, register
 from .views import VIEWS, AgentPicked, ColumnView, FleetView, LedgerView, PanesView, StepPicked, View, badge, name_of
 
@@ -83,8 +83,21 @@ TABS_WIDTH = sum(len(label) + 2 for label in VIEWS.values()) + len(VIEWS)
 """Columns the tabs take in the status line: each label with a space on both sides, and one space after it."""
 PAGE_MARGIN = 4
 """Columns the screen keeps free on both sides of the page."""
-STATUS_DROPS = ("run", "agents", "steps", "context", "model", "cost", "waiting")
+STATUS_DROPS = ("run", "agents", "steps", "context", "model", "cost", "jobs", "waiting")
 """The order in which the status line gives up its items when the window is narrow. The state is never given up."""
+
+
+def last_line(path: Path) -> str:
+    """The last non-empty line of a command's output file, read from its end; empty when there is none yet."""
+    try:
+        with open(path, "rb") as source:
+            source.seek(0, os.SEEK_END)
+            source.seek(max(0, source.tell() - 2048))
+            data = source.read()
+    except OSError:
+        return ""
+    lines = data.decode("utf-8", "replace").splitlines()
+    return next((line.strip() for line in reversed(lines) if line.strip()), "")
 
 
 def state_file() -> Path:
@@ -548,6 +561,7 @@ class SynthicApp(App[None]):
             result = await work
             self.state = result.status
             self.measure(ROOT)
+            self.pulse()
             self.board.ended(result.status, result.summary)
         except Exception as error:
             self.state = "failed"
@@ -1022,11 +1036,33 @@ class SynthicApp(App[None]):
             if self.board.agents[agent_id].state in LIVE:
                 self.measure(agent_id)
         try:
+            self.pulse()
             self.current().tick()
             self.refresh_ask()
             self.refresh_status()
         except Exception as error:
             self.drawing_failed(error)
+
+    def pulse(self) -> None:
+        """Once a second, redraw only the rows of tool calls that are running (their age ticks), and learn the
+        last line of output of each running command and whether a background job has ended."""
+        by_agent: dict[str, list[Step]] = {}
+        for step in self.board.running():
+            by_agent.setdefault(step.agent, []).append(step)
+        for agent_id, steps in by_agent.items():
+            jobs = getattr(self.live_agent(agent_id), "jobs", None)
+            shells = [step for step in steps if step.name == "sh"]
+            if jobs is not None and shells:
+                waiting = [job for job in jobs.list() if job.state == "running" and not job.background]
+                for step, job in zip(shells, waiting):
+                    self.board.progress(step, last_line(job.output_path))
+        for step in self.board.running():
+            self.board.tell("change", step)
+        for step in self.board.jobbed():
+            job = getattr(self.live_agent(step.agent), "jobs", None)
+            found = job.get(step.job) if job is not None else None
+            if found is not None and found.state != "running":
+                self.board.settle_job(step, found.state)
 
     def refresh_status(self) -> None:
         """The state of the run, written after the tabs: what no longer fits is left out, never cut in half."""
@@ -1035,6 +1071,9 @@ class SynthicApp(App[None]):
         items: dict[str, Text] = {"model": Text(self.model_of(self.focus_agent, effort=True), style=muted)}
         if self.state == "working":
             items["state"] = Text.assemble(("working ", tokens["tide"]), (elapsed(self.elapsed()), muted))
+            if calls := [s for s in self.board.running() if s.agent == self.focus_agent]:
+                more = f" +{len(calls) - 1}" if len(calls) > 1 else ""
+                items["state"].append(f"  {calls[0].name} {ticking(self.board.now() - calls[0].ts)}{more}", style=tokens["tide"])
         else:
             colour = {"idle": muted, "replied": muted, "delivered": tokens["moss"]}.get(self.state, tokens["down"])
             items["state"] = Text("waiting for you" if self.state == "replied" else self.state, style=colour)
@@ -1053,6 +1092,8 @@ class SynthicApp(App[None]):
                 items["agents"] = Text(f"{len(live)} of {len(self.board.agents)} agents", style=muted)
             if waiting := len(self.board.waiting()):
                 items["waiting"] = Text(f"◆ {waiting} waiting", style=tokens["clay"])
+        if jobs := len(self.board.jobbed()):
+            items["jobs"] = Text(f"{jobs} job{'s' if jobs > 1 else ''} running", style=tokens["sun"])
         if self.run_id:
             items["run"] = Text(f"run {self.run_id}", style=muted)
         rule = Text(" │ ", style=tokens["ink-faint"])
