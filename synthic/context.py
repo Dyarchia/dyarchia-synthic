@@ -792,10 +792,6 @@ class Context:
             f"compaction never rewrites these.{note}]\n\n{body}\n\n"
         )
 
-    def asked(self) -> str:
-        """What the agent was asked, word for word and numbered, within ``compact_pin_chars``; ``""`` when that is 0."""
-        return self._asked(set())[0]
-
     def _asked(self, skip: set[str]) -> tuple[str, int]:
         """The pinned texts not in ``skip`` as one numbered text, and how many did not fit."""
         limit = self._settings.compact_pin_chars

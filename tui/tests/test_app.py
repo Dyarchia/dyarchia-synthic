@@ -25,9 +25,6 @@ from synthic_tui.views import VIEWS, AgentCard, FleetColumn, Row, Stream
 POLICY = """
 initial_role = "lead"
 
-[verify]
-reread = false
-
 [memory]
 enabled = false
 

@@ -185,6 +185,10 @@ def test_network_allow_is_gone() -> None:
     ]
 
 
+def test_verify_reread_is_gone() -> None:
+    assert problems_of(Level("task", {"verify": {"reread": False}})) == ["task: unknown key 'verify.reread'"]
+
+
 def test_role_tools_must_be_known_tools() -> None:
     problems = problems_of(Level("task", {"role": {"build": {"tools": ["sh", "web"]}}}))
     assert problems == ["role.build.tools names 'web', which is not one of sh, edit, view, read, grep, todo, spawn, skill, mcp, web_search, web_fetch"]

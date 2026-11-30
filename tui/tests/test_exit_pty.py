@@ -34,9 +34,6 @@ CTRL_C, CTRL_D = "\x03", "\x04"
 POLICY = """
 initial_role = "lead"
 
-[verify]
-reread = false
-
 [memory]
 enabled = false
 

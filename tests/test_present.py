@@ -83,20 +83,6 @@ def test_a_replied_run_without_a_message_returns_its_recorded_turn(tmp_path: Pat
     assert asyncio.run(main()).status == "replied" and provider.requests == []
 
 
-def test_the_reread_check_does_not_fire_for_a_replied_turn(tmp_path: Path) -> None:
-    task = {**PRESENT, "verify": {"reread": True}}
-    provider = ScriptedProvider([reply(text("Hi."))])
-
-    async def main() -> AgentResult:
-        runtime = Runtime(make_policy(tmp_path, task), project(tmp_path), provider)
-        try:
-            return await runtime.run("hello")
-        finally:
-            await runtime.close()
-
-    assert asyncio.run(main()).status == "replied" and len(provider.requests) == 1
-
-
 def test_a_turn_with_neither_text_nor_tool_call_is_still_nudged(tmp_path: Path) -> None:
     _, result = converse(tmp_path, [reply(), reply()])
     assert result.status == "failed" and "twice" in result.summary
