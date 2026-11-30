@@ -300,8 +300,10 @@ class _SkillTool:
             text = await asyncio.to_thread((skill.path / "SKILL.md").read_text, encoding="utf-8")
         except (OSError, UnicodeDecodeError) as error:
             return ToolOutput(f"cannot read skill '{skill.name}': {error}", is_error=True)
+        from synthic.sandbox import of
+
         _, body = parse_front_matter(text)
-        return ToolOutput(f"{skill.path.resolve()}\n{body}")
+        return ToolOutput(f"{of(ctx.sandbox).shown(skill.path.resolve())}\n{body}")
 
 
 class _McpTool:

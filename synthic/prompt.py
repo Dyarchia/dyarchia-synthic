@@ -17,7 +17,7 @@ from pathlib import Path
 from typing import Any
 
 from .plugins import Plugins
-from .proc import describe_shell
+from .proc import describe_shell, shell_path
 from .types import Policy, Role
 
 
@@ -34,6 +34,11 @@ def _opening(present: bool) -> str:
         "Use `ask` only for decisions that are truly the human's; state your assumption and keep working. "
         "Finish by calling `done` with a summary."
     )
+
+
+def _shown(path: Path, policy: Policy, sandbox: Any) -> str:
+    """A host path as the agent's shell takes it: the sandbox's view, or the host's when there is no sandbox."""
+    return shell_path(path, policy.environment) if sandbox is None else sandbox.shown(path)
 
 
 def _preamble(policy: Policy, cwd: Path, tools: Collection[str], sandbox: Any, root: bool = True) -> str:
@@ -65,7 +70,7 @@ def _preamble(policy: Policy, cwd: Path, tools: Collection[str], sandbox: Any, r
             lines.append("Read-only folders: " + ", ".join(read_only) + ".")
     else:
         lines.append(f"Platform: {platform.system()} {platform.release()}.")
-    lines.append(f"Working folder: {sandbox.shown(cwd) if docker else cwd}")
+    lines.append(f"Working folder: {_shown(cwd, policy, sandbox)}")
     if "sh" in tools:
         lines.append("Every command already starts in the working folder, and relative paths resolve against it.")
     return "\n".join(lines)
@@ -131,7 +136,7 @@ def _memory(policy: Policy, base: Path, tools: Collection[str], root: bool, sand
     writes = root and "edit" in tools
     if not notes and not writes:
         return ""
-    lines = [f"Memory folder: {sandbox.shown(folder) if sandbox is not None else folder}"]
+    lines = [f"Memory folder: {_shown(folder, policy, sandbox)}"]
     if notes:
         limit = policy.memory.max_chars
         if len(notes) > limit:

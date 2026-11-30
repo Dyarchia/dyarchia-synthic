@@ -179,12 +179,15 @@ class HostSandbox:
 
     kind = "host"
 
+    def __init__(self, settings: EnvironmentSettings | None = None) -> None:
+        self.settings = settings or EnvironmentSettings()
+
     def locate(self, raw: str, cwd: Path) -> Location:
-        path = (cwd / Path(raw).expanduser()).resolve()
-        return Location(str(path), path)
+        path = (cwd / Path(proc.native_path(raw)).expanduser()).resolve()
+        return Location(self.shown(path), path)
 
     def shown(self, path: Path) -> str:
-        return str(path)
+        return proc.shell_path(path, self.settings)
 
     async def read(self, location: Location) -> bytes:
         assert location.host is not None
@@ -503,7 +506,7 @@ class DockerSandbox:
 def make_sandbox(policy: Policy, root: Path, run_dir: Path, run_id: str) -> HostSandbox | DockerSandbox:
     """The sandbox ``environment.mode`` asks for."""
     if policy.environment.mode != "docker":
-        return HOST
+        return HostSandbox(policy.environment)
     memory = memory_dir(policy, root) if policy.memory.enabled else None
     return DockerSandbox(policy.environment, root, run_dir, run_id, memory)
 

@@ -23,6 +23,7 @@ from synthic.journal import JOURNAL_FILE
 from synthic.loop import UNKNOWN_OUTCOME, AgentResult
 from synthic.policy import Level, LoadedPolicy, factory_defaults, merge_levels
 from synthic.prompt import build_system, memory_dir
+from synthic.proc import shell_path
 from synthic.testing import ScriptedProvider, reply, text, tool_use
 from synthic.types import (
     HookOutcome,
@@ -648,7 +649,7 @@ def test_system_prompt_is_short_fixed_and_shows_limits(tmp_path: Path) -> None:
     assert texts[:-1] == build_system(policy, role, folder, tools, now=at.replace(year=2027))[:-1]
     texts = texts[:-1]
     assert all(text.endswith("\n\n") for text in texts)
-    assert f"Working folder: {folder}\n" in "".join(texts)
+    assert f"Working folder: {shell_path(folder, policy.environment)}\n" in "".join(texts)
     assert "Repo says hi." not in "".join(texts)
     assert "Denied: sh: git push*" in texts[-1] and "$2.00 in total" in texts[-1] and "may spawn: worker" in texts[-1]
     opened = make_policy(tmp_path, {**rules, "instructions": {}}).policy
@@ -977,7 +978,7 @@ def test_memory_is_read_once_and_kept_outside_the_repository(tmp_path: Path) -> 
     assert home.parent == tmp_path / "mem" and home.name.startswith("proj-")
     assert folder not in home.parents
     writer = "".join(build_system(policy, role, folder, ["done", "sh", "edit"]))
-    assert f"Memory folder: {home}" in writer and "no MEMORY.md yet" in writer and "Before `done`" in writer
+    assert f"Memory folder: {shell_path(home, policy.environment)}" in writer and "no MEMORY.md yet" in writer and "Before `done`" in writer
     assert "Memory folder" not in "".join(build_system(policy, role, folder, ["done", "sh"]))
     assert "Memory folder" not in "".join(build_system(policy, role, folder, ["done", "sh", "edit"], root=False))
     home.mkdir(parents=True)

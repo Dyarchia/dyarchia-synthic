@@ -11,6 +11,7 @@ from test_loop import done, go, kinds, project, records
 from synthic.checkpoints import rewind
 from synthic.cli import main
 from synthic.journal import beat
+from synthic.sandbox import HOST
 from synthic.testing import reply, tool_use
 
 EDITS = {"checkpoints": {"edits": True}}
@@ -44,9 +45,9 @@ def test_edits_are_undone_back_to_a_step(tmp_path: Path) -> None:
     assert result.status == "delivered"
     marks = [r["data"] for r in records(runtime) if r["kind"] == "checkpoint"]
     assert [(m["step"], m["path"], "file" in m) for m in marks] == [
-        (1, str((folder / "a.txt").resolve()), False),
-        (2, str((folder / "a.txt").resolve()), True),
-        (3, str((folder / "b.txt").resolve()), True),
+        (1, HOST.shown((folder / "a.txt").resolve()), False),
+        (2, HOST.shown((folder / "a.txt").resolve()), True),
+        (3, HOST.shown((folder / "b.txt").resolve()), True),
     ]
     planned = rewind(runtime.run_dir, 1, apply=False)
     assert len(planned) == 2 and (folder / "a.txt").read_text(encoding="utf-8") == "two\n"

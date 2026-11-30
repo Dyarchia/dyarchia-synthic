@@ -26,6 +26,7 @@ from __future__ import annotations
 import asyncio
 import functools
 import os
+import re
 import shutil
 import signal
 import subprocess
@@ -224,6 +225,41 @@ def describe_shell(settings: EnvironmentSettings) -> str:
         return f"Commands run as: {' '.join(settings.shell)} <command>"
     argv, name = _auto_shell()
     return f"Commands run in {name} ({' '.join(argv)} <command>)"
+
+
+_MSYS_DRIVE = re.compile(r"^/([A-Za-z])(?=/|$)")
+
+
+def bash_on_windows(settings: EnvironmentSettings) -> bool:
+    """Whether the agent's shell is a bash running on Windows, the one place where host paths need a second spelling."""
+    if not IS_WINDOWS:
+        return False
+    return Path(shell_argv(settings)[0]).stem.lower() in ("bash", "sh")
+
+
+def native_path(raw: str) -> str:
+    """``raw`` as the host understands it: on Windows ``/c/x`` becomes ``C:/x``, every other spelling is kept.
+
+    A model that works in bash copies paths in the MSYS form, while the file
+    tools run as a Windows program, where ``/c/x`` would mean ``C:\\c\\x``.
+    ``C:\\x`` and ``C:/x`` are already understood by ``pathlib``.
+    """
+    if IS_WINDOWS and (found := _MSYS_DRIVE.match(raw)):
+        return f"{found.group(1).upper()}:{raw[2:] or '/'}"
+    return raw
+
+
+def shell_path(path: Path | str, settings: EnvironmentSettings) -> str:
+    """``path`` spelled so the agent can paste it into its shell as written.
+
+    Bash on Windows eats backslashes, so it gets ``C:/Users/x``: bash, the file
+    tools and Windows programs started from bash all accept that spelling,
+    while ``/c/Users/x`` fails in PowerShell started from bash. Any other
+    shell, and Linux and macOS, get the native spelling.
+    """
+    if bash_on_windows(settings):
+        return str(path).replace("\\", "/")
+    return str(path)
 
 
 class ProcessTree:
