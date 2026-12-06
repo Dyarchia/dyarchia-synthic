@@ -169,7 +169,7 @@ def test_a_slash_line_is_a_command_and_never_a_task(world: tuple[Path, Any]) -> 
             await send(pilot, "/nonsense and more")
             assert said(app, "Unknown command /nonsense")
             await send(pilot, "/redirect somewhere")
-            assert said(app, "/redirect works while a run is working")
+            assert said(app, "/redirect works while the agent is working")
             await send(pilot, "/help")
             assert all(said(app, f"/{name}") for name in COMMANDS)
             await send(pilot, "/cost")
@@ -373,7 +373,7 @@ def test_a_view_that_fails_to_draw_never_ends_the_run(world: tuple[Path, Any], m
         async with app.run_test(size=(120, 40)) as pilot:
             await settle(app, pilot)
             assert app.state == "delivered" and step(app, "end", "Said hello.")
-            assert said(app, "could not draw a change (RuntimeError: no lane). The run goes on.")
+            assert said(app, "could not draw a change (RuntimeError: no lane). The work goes on.")
 
     asyncio.run(scenario())
     assert not provider.script
@@ -611,7 +611,7 @@ def crowd(app: SynthicApp) -> None:
 @pytest.mark.parametrize("width", [80, 120, 280])
 def test_the_status_line_holds_the_tabs_and_gives_up_items_in_a_fixed_order(world: tuple[Path, Any], width: int) -> None:
     project, load = world
-    marks = {"run": "run 2026", "name": "the crowd", "steps": "steps", "context": "context", "model": "test", "cost": " $", "jobs": "1 job running", "waiting": "◆"}
+    marks = {"run": "session 2026", "name": "the crowd", "steps": "steps", "context": "context", "model": "test", "cost": " $", "jobs": "1 job running", "waiting": "◆"}
 
     async def scenario() -> None:
         app = SynthicApp(project, load, None)
@@ -625,12 +625,13 @@ def test_the_status_line_holds_the_tabs_and_gives_up_items_in_a_fixed_order(worl
             line = str(stats.render())
             assert len(line) <= stats.region.width and "…" not in line and "working" in line
             assert all(part.strip() for part in line.split(" │ "))
-            present = [name for name in STATUS_DROPS if marks[name] in line]
-            assert present == list(STATUS_DROPS)[len(STATUS_DROPS) - len(present):]
+            order = [name for name in STATUS_DROPS if name != "title"]
+            present = [name for name in order if marks[name] in line]
+            assert present == order[len(order) - len(present):]
             visible = screen_text(app)
             assert all(label in visible for label in VIEWS.values())
             if width == 280:
-                assert present == list(STATUS_DROPS)
+                assert present == order
             if width == 80:
                 assert present and "run 2026" not in line and "agents" not in line
 
@@ -757,7 +758,7 @@ def test_slash_instructions_lists_the_repo_files_and_switches_them_from_the_next
             assert "CLAUDE.md" not in app.transcript[-1]
             await send(pilot, "/instructions off")
             assert app.loaded.policy.instructions.load_repo_files is False
-            for piece in ("now off", "next run", "/clear", "instructions.load_repo_files", "this session"):
+            for piece in ("now off", "next session", "/clear", "instructions.load_repo_files", "this session"):
                 assert piece in app.transcript[-1], piece
             await send(pilot, "/model other")
             assert app.loaded.policy.instructions.load_repo_files is False and "other" in status(app)
@@ -784,10 +785,10 @@ def test_slash_instructions_is_refused_while_a_run_is_working_like_slash_model(w
         async with app.run_test(size=(120, 40)) as pilot:
             monkeypatch.setattr(app, "running", lambda: True)
             await send(pilot, "/instructions off")
-            assert said(app, "A run is working: /stop it before /instructions.")
+            assert said(app, "The agent is working: /stop it before /instructions.")
             assert app.loaded.policy.instructions.load_repo_files is True and app.extra == {}
             await send(pilot, "/model other")
-            assert said(app, "A run is working: /stop it before /model.")
+            assert said(app, "The agent is working: /stop it before /model.")
             assert "instructions" in COMMANDS
 
     asyncio.run(scenario())

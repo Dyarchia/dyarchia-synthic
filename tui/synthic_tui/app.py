@@ -47,18 +47,18 @@ Load = Callable[[dict[str, Any] | None], LoadedPolicy]
 COMMANDS = {
     "help": "show the commands and the keys",
     "clear": "start a new conversation",
-    "resume": "open an earlier run and continue it",
-    "rename": "give this run a name",
+    "resume": "open an earlier session and continue it",
+    "rename": "give this session a name",
     "model": "choose the model of the next tasks",
     "effort": "choose the effort of the next tasks",
     "instructions": "show or switch the repo instruction files",
-    "view": "choose how the run is drawn",
-    "stop": "stop the run that is working",
+    "view": "choose how the session is drawn",
+    "stop": "stop the work in progress",
     "redirect": "stop the current step, give a new direction",
     "answer": "answer an open question",
     "context": "show how full the context is",
-    "cost": "show what this run has spent",
-    "export": "save this run as a Markdown file",
+    "cost": "show what this session has spent",
+    "export": "save this session as a Markdown file",
     "exit": "leave Synthic",
 }
 USAGE = {
@@ -80,8 +80,8 @@ HELP_KEYS = (
     ("Tab", "complete a command; Up and Down recall a sent message"),
     ("Ctrl+T", "change the view; Shift+Up and Down change the agent in focus"),
     ("Ctrl+Up", "move the selected step; Ctrl+Down moves it back"),
-    ("Esc", "interrupt the run, or close a menu or this list"),
-    ("Ctrl+C", "clear the box, close a menu, stop the run; twice leaves"),
+    ("Esc", "interrupt the work, or close a menu or this list"),
+    ("Ctrl+C", "clear the box, close a menu, stop the work; twice leaves"),
     ("Ctrl+D", "like Ctrl+C on an empty box; with text it deletes a char"),
 )
 SCROLL_KEYS = ("up", "down", "pageup", "pagedown")
@@ -93,10 +93,11 @@ TABS_WIDTH = sum(len(label) + 2 for label in VIEWS.values()) + len(VIEWS)
 """Columns the tabs take in the status line: each label with a space on both sides, and one space after it."""
 PAGE_MARGIN = 4
 """Columns the screen keeps free on both sides of the page."""
-STATUS_DROPS = ("run", "steps", "context", "model", "name", "cost", "jobs", "waiting")
+STATUS_DROPS = ("run", "title", "steps", "context", "model", "name", "cost", "jobs", "waiting")
 NAME_SHOWN = 28
 """Columns of the name of a run the status line shows."""
-"""The order in which the status line gives up its items when the window is narrow. The state is never given up."""
+"""The order in which the status line gives up its items when the window is narrow. The state is never given up.
+``title`` is how the first message begins, shown for a session without a name; ``name`` is one a person gave."""
 
 
 def last_line(path: Path) -> str:
@@ -222,6 +223,7 @@ class SynthicApp(App[None]):
     .rule { height: 1; margin: 0; color: $hairline; }
     .entry { height: auto; }
     .entry.gap { margin-top: 1; }
+    .entry.user { background: $ground-raised; }
     .entry.tool { text-wrap: nowrap; text-overflow: ellipsis; }
     .lane .entry.tool, .centre .entry.tool { height: 1; }
     .entry.selected, .row.selected, .card.selected { background: $ground-selected; }
@@ -399,7 +401,7 @@ class SynthicApp(App[None]):
     def drawing_failed(self, error: Exception) -> None:
         if not self.is_running:
             return
-        self.say(f"The {VIEWS[self.view_key]} view could not draw a change ({type(error).__name__}: {error}). The run goes on.", "bad")
+        self.say(f"The {VIEWS[self.view_key]} view could not draw a change ({type(error).__name__}: {error}). The work goes on.", "bad")
 
     def draw_event(self, event: str, subject: Any) -> None:
         view = self.current()
@@ -636,7 +638,7 @@ class SynthicApp(App[None]):
         """Show what a stored run did, and make the next message continue it."""
         run_dir = next((path for path in list_runs(self.loaded.policy.journal) if path.name == run_id), None)
         if run_dir is None:
-            self.say(f"No run {run_id}. /resume lists them.", "bad")
+            self.say(f"No session {run_id}. /resume lists them.", "bad")
             return
         self.clear()
         self.board.load(run_dir)
@@ -645,11 +647,16 @@ class SynthicApp(App[None]):
         if self.board.steps:
             self.select(self.board.steps[-1], follow=True)
         if is_alive(run_dir):
-            self.say(f"Run {run_id} is working in another process: it is shown read-only.")
+            self.say(f"Session {run_id} is working in another process: it is shown read-only.")
         else:
             self.run_id = run_id
-            self.say(f"Run {run_id} is open: your next message continues it.")
+            self.say(f"Session {self.title_of()!r} is open: your next message continues it.")
         self.refresh_status()
+
+    def title_of(self) -> str:
+        """What a person calls the open session: the name it was given, or else how its first message begins."""
+        first = next((step.text for step in self.board.steps if step.kind == "user"), "")
+        return self.label or short(first, NAME_SHOWN)
 
     def clear(self) -> None:
         self.run_id, self.runtime, self.state, self.label = None, None, "idle", ""
@@ -722,7 +729,7 @@ class SynthicApp(App[None]):
             case "exit":
                 self.call_later(self.action_quit)
             case "clear" | "resume" | "model" | "effort" | "instructions" if self.running():
-                self.say(f"A run is working: /stop it before /{word}.")
+                self.say(f"The agent is working: /stop it before /{word}.")
             case "clear":
                 self.clear()
                 self.say(self.identity())
@@ -742,7 +749,7 @@ class SynthicApp(App[None]):
             case "answer" if runtime is not None and rest:
                 self.answer(runtime, rest)
             case "redirect" | "answer":
-                self.say(f"/{word} works while a run is working: {usage(word)}")
+                self.say(f"/{word} works while the agent is working: {usage(word)}")
             case "cost":
                 self.say(self.cost())
             case "context":
@@ -756,19 +763,19 @@ class SynthicApp(App[None]):
         """``/rename <name>`` names the open run; before the first message it names the run that message starts.
         The name is a label for the lists of runs: it never reaches the model."""
         if not name:
-            self.say(f"This run is called {self.label!r}. {usage('rename')} changes it." if self.label else f"Usage: {usage('rename')}")
+            self.say(f"This session is called {self.label!r}. {usage('rename')} changes it." if self.label else f"Usage: {usage('rename')}")
             return
         run_dir = self.board.run_dir
         if run_dir is None:
             self.label = " ".join(name.split())[:NAME_LIMIT]
-            self.say(f"The next run will be called {self.label!r}.")
+            self.say(f"The next session will be called {self.label!r}.")
         else:
             try:
                 self.label = rename_run(run_dir, name)
             except OSError as error:
-                self.say(f"Cannot rename the run: {error}", "bad")
+                self.say(f"Cannot rename the session: {error}", "bad")
                 return
-            self.say(f"This run is now called {self.label!r}.")
+            self.say(f"This session is now called {self.label!r}.")
         self.refresh_status()
 
     def instructions(self, rest: str) -> None:
@@ -793,8 +800,8 @@ class SynthicApp(App[None]):
         lines = [f"Repo instruction files are {'on' if settings.load_repo_files else 'off'}."]
         if rest:
             lines[0] = (
-                f"Repo instruction files are now {rest} for this session. It applies from the next run, or after /clear: "
-                "the system prompt of a run is fixed when it starts. Set instructions.load_repo_files in your policy "
+                f"Repo instruction files are now {rest} for this session. It applies from the next session, or after /clear: "
+                "the system prompt of a session is fixed when it starts. Set instructions.load_repo_files in your policy "
                 "to make it permanent."
             )
         lines.append("Found in this folder: " + (", ".join(found) if found else "none"))
@@ -834,7 +841,7 @@ class SynthicApp(App[None]):
         view = self.board.agents.get(self.focus_agent)
         limit = self.compact_limit(self.focus_agent)
         if view is None or not view.context or not limit:
-            return "No context yet: no run has started in this conversation."
+            return "No context yet: this session has not started."
         policy = self.loaded.policy
         role = policy.roles.get(view.role or policy.initial_role)
         spec = policy.models[role.model]
@@ -847,7 +854,7 @@ class SynthicApp(App[None]):
     def export(self, name: str) -> None:
         run_dir = next((path for path in list_runs(self.loaded.policy.journal) if path.name == self.run_id), None)
         if run_dir is None:
-            self.say("Nothing to export: no run is open.")
+            self.say("Nothing to export: no session is open.")
             return
         target = self.cwd / (name or f"synthic-{self.run_id}.md")
         by_agent = {agent_id: list(read_records(run_dir, agent_id)) for agent_id in sorted(agents_in(run_dir))}
@@ -862,8 +869,8 @@ class SynthicApp(App[None]):
         run_dir = self.board.run_dir
         label = self.run_id or (run_dir.name if run_dir else "")
         if not label and not self.board.steps:
-            return "Nothing spent: no run has started in this conversation."
-        lines = [f"Run {label}: {number(sum(v.calls for v in self.board.agents.values()))} steps, {money(self.board.total)}"]
+            return "Nothing spent: this session has not started."
+        lines = [f"Session {label}: {number(sum(v.calls for v in self.board.agents.values()))} steps, {money(self.board.total)}"]
         if self.runtime is not None:
             total = self.runtime.ledger.total
             lines.append(
@@ -877,9 +884,9 @@ class SynthicApp(App[None]):
     def stop_run(self) -> None:
         if self.running() and self.runtime is not None:
             self.runtime.stop()
-            self.say("Interrupted: the run is stopping.")
+            self.say("Interrupted: the agent is stopping.")
         else:
-            self.say("No run is working.")
+            self.say("Nothing is running.")
 
     def pick(self, mode: str, choice: str) -> None:
         """Apply a choice of ``/resume``, ``/view``, ``/model`` or ``/effort``.
@@ -931,7 +938,7 @@ class SynthicApp(App[None]):
             case _:
                 options = [(effort, effort) for effort in EFFORTS]
         if not options:
-            self.say("No runs yet.")
+            self.say("No sessions yet.")
             return
         self.query_one("#box", Input).placeholder = "Choose with Up and Down, Enter picks, Esc cancels; type to filter"
         self.open_menu(mode, options)
@@ -1064,7 +1071,7 @@ class SynthicApp(App[None]):
             box.value = ""
             if self.running() and self.runtime is not None:
                 self.runtime.stop()
-                lead = "Interrupted: the run is stopping.\n"
+                lead = "Interrupted: the agent is stopping.\n"
         self.say(f"{lead}Press {key} again to leave.")
 
     async def action_quit(self) -> None:
@@ -1185,8 +1192,8 @@ class SynthicApp(App[None]):
         tokens, policy = self.tokens, self.loaded.policy
         muted = tokens["ink-muted"]
         items: dict[str, Text] = {}
-        if self.label:
-            items["name"] = Text(short(self.label, NAME_SHOWN), style=tokens["ink"])
+        if title := self.title_of():
+            items["name" if self.label else "title"] = Text(short(title, NAME_SHOWN), style=tokens["ink"])
         items["model"] = Text(self.model_of(self.focus_agent, effort=True), style=muted)
         if self.state == "working":
             items["state"] = Text.assemble(("working ", tokens["tide"]), (elapsed(self.elapsed()), muted))
@@ -1212,7 +1219,7 @@ class SynthicApp(App[None]):
         if jobs := len(self.board.jobbed()):
             items["jobs"] = Text(f"{jobs} job{'s' if jobs > 1 else ''} running", style=tokens["sun"])
         if self.run_id:
-            items["run"] = Text(f"run {self.run_id}", style=muted)
+            items["run"] = Text(f"session {self.run_id}", style=muted)
         rule = Text(" │ ", style=tokens["ink-faint"])
         room = self.size.width - PAGE_MARGIN - TABS_WIDTH - 2
         line = Text.assemble(("│ ", tokens["ink-faint"]), fitted(items, room, rule))

@@ -13,6 +13,7 @@ from typing import Any
 from rich.console import Console, ConsoleOptions, Group, RenderableType, RenderResult
 from rich.constrain import Constrain
 from rich.cells import cell_len
+from rich.segment import Segment
 from rich.markdown import BlockQuote, CodeBlock, Heading, ListElement, Markdown, Paragraph
 from rich.table import Table
 from rich.text import Text
@@ -37,6 +38,9 @@ CLIP = 8
 """Lines of a message a list of steps shows when the full text is on screen beside it."""
 NAME = 8
 """Columns the name of an agent takes before its entry, at least."""
+BARS = " ▁▂▃▄▅▆▇█"
+CHART = 40
+"""Steps a chart of the run shows at most, the last ones."""
 HEAD = 44
 """Columns the figures of an agent take at most at the top of its lane, so a wide lane keeps them together."""
 
@@ -195,6 +199,26 @@ def said(text: str, tokens: dict[str, str], clip: int = 0, wrap_code: bool = Tru
     return Group(Prose(chr(10).join(lines[:clip]), tokens, wrap_code), note)
 
 
+class Spoken:
+    """What the model says, behind a mark in ink: a reader tells it from a message of the human, which sits on a
+    band, and from a tool call, whose mark is muted. Its lines keep their own width, so a code block stays a
+    rectangle around its text."""
+
+    def __init__(self, content: RenderableType, tokens: dict[str, str]) -> None:
+        self.content, self.tokens = content, tokens
+
+    def __rich_console__(self, console: Console, options: ConsoleOptions) -> RenderResult:
+        inner = options.update(width=max(1, options.max_width - 2))
+        for at, line in enumerate(console.render_lines(self.content, inner, pad=False)):
+            yield Segment("● " if at == 0 else "  ", console.get_style(self.tokens["ink"]))
+            yield from line
+            yield Segment.line()
+
+
+def spoken(content: RenderableType, tokens: dict[str, str]) -> RenderableType:
+    return Spoken(content, tokens)
+
+
 def led(who: str, width: int, content: RenderableType, tokens: dict[str, str]) -> RenderableType:
     """An entry with the name of its agent in a column of its own, so every entry starts at the same place."""
     grid = Table.grid(padding=(0, 2))
@@ -252,7 +276,7 @@ def body(
         case "user":
             content = Constrain(Text("> " + step.text, style=ink), MEASURE)
         case "text":
-            content = said(step.text, tokens, clip, not plain)
+            content = spoken(said(step.text, tokens, clip, not plain), tokens)
         case "tool":
             content = ToolLine(step, brief(step.text) if plain else step.text, outcome(step, tokens, now), tokens)
         case "question":
@@ -261,7 +285,7 @@ def body(
         case "end":
             glyph, colour = state_mark(step.result)
             mark = Text(f"{glyph} {step.result}", style=tokens[colour])
-            content = Group(said(step.text, tokens, clip, not plain), mark) if step.text.strip() else mark
+            content = spoken(Group(said(step.text, tokens, clip, not plain), mark), tokens) if step.text.strip() else mark
         case _:
             content = Constrain(Text.assemble(("! ", tokens["sun"]), (step.text, muted)), MEASURE)
     return led(who, width, content, tokens) if who else content
@@ -607,7 +631,8 @@ class PanesView(View):
 
 
 class Totals(Widget):
-    """The run in one band: what it is, how long, how much and in how many steps."""
+    """The session in one band: what it is, how long, how much, in how many steps, and what each step cost
+    and how full it left the context."""
 
     def __init__(self, board: Board, **more: Any) -> None:
         super().__init__(**more)
@@ -618,17 +643,41 @@ class Totals(Widget):
         tokens = app.tokens
         cap = app.loaded.policy.budget.dollars
         cells = [
-            ("RUN", app.run_id or "no run", app.cwd.name),
+            ("SESSION", cut(app.title_of() or "not started", 32), app.run_id or app.cwd.name),
             ("ELAPSED", elapsed(app.elapsed()), "from " + time.strftime("%H:%M", time.localtime(board.started)) if board.started else ""),
             ("SPENT", money(board.total), f"of {money(cap)}" if cap else "no cap"),
             ("STEPS", number(sum(view.calls for view in board.agents.values())), f"{len(board.agents)} agent{'' if len(board.agents) == 1 else 's'}"),
         ]
         rows = [Text(no_wrap=True), Text(no_wrap=True), Text(no_wrap=True)]
         for cell in cells:
-            size = max(len(part) for part in cell) + 3
-            for row, part, tone in zip(rows, cell, ("ink-muted", "ink", "ink-muted")):
-                row.append(part.ljust(size), style=tokens[tone])
+            self.cell(rows, cell, tokens["ink"])
+        calls = board.calls[-CHART:]
+        if len(calls) > 1 and width - rows[0].cell_len >= 2 * (len(calls) + 6):
+            costs = [cost for cost, _ in calls]
+            limit = app.compact_limit(ROOT) or max(context for _, context in calls) or 1
+            fills = [context / limit for _, context in calls]
+            dear = max(costs)
+            self.chart(rows, "COST PER STEP", [cost / dear if dear else 0.0 for cost in costs], f"dearest {money(dear)}", 2.0)
+            self.chart(rows, "CONTEXT PER STEP", fills, f"fullest {max(fills) * 100:.0f} % of {number(limit)}", 0.8)
         return Text(chr(10)).join(rows)
+
+    def cell(self, rows: list[Text], parts: tuple[str, str, str], tone: str) -> None:
+        size = max(len(part) for part in parts) + 3
+        muted = self.app.tokens["ink-muted"]
+        for row, part, style in zip(rows, parts, (muted, tone, muted)):
+            row.append(part.ljust(size), style=style)
+
+    def chart(self, rows: list[Text], label: str, shares: list[float], note: str, alarm: float) -> None:
+        """One bar per step, the last ``CHART`` of them, each a share of the tallest it can be. A bar at or over
+        ``alarm`` is drawn in the colour of a warning: a step that filled the context."""
+        tokens = self.app.tokens
+        size = max(len(label), len(shares), len(note)) + 3
+        rows[0].append(label.ljust(size), style=tokens["ink-muted"])
+        for share in shares:
+            bar = BARS[max(1, min(8, round(share * 8)))]
+            rows[1].append(bar, style=tokens["sun"] if share >= alarm else tokens["ink"])
+        rows[1].append(" " * (size - len(shares)))
+        rows[2].append(note.ljust(size), style=tokens["ink-muted"])
 
 
 class FleetColumn(Vertical):

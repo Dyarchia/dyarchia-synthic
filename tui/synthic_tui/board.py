@@ -85,6 +85,8 @@ class Board:
         self.agents: dict[str, AgentView] = {}
         self.steps: list[Step] = []
         self.started = 0.0
+        self.calls: list[tuple[float, int]] = []
+        """What each model call cost and how many tokens its prompt had, in the order they ended."""
         self.run_dir: Path | None = None
         self._listeners: list[Listener] = []
         self._speaking: dict[str, Step] = {}
@@ -109,6 +111,7 @@ class Board:
         self._pending.clear()
         self._billed.clear()
         self._jobbed.clear()
+        self.calls.clear()
         self.started, self.run_dir = 0.0, None
         self.tell("reset")
 
@@ -201,6 +204,7 @@ class Board:
             self._billed[agent_id] = cost
             target = self._speaking.get(agent_id) or view.steps[-1]
             target.cost += fresh
+            self.calls.append((fresh, context))
             self.tell("change", target)
         if changed:
             self.tell("agent", view)
@@ -277,6 +281,7 @@ class Board:
         self.reset()
         self.run_dir = run_dir
         rows: list[tuple[float, int, str, Any]] = []
+        calls: list[tuple[float, float, int]] = []
         bills: dict[str, list[tuple[float, float]]] = {}
         order = 0
         for agent_id in sorted(agents_in(run_dir), key=lambda name: (name != ROOT, name)):
@@ -294,11 +299,14 @@ class Board:
                     view.calls += "purpose" not in record.data
                     usage = record.data.get("usage") or {}
                     view.context = sum(int(usage.get(key, 0)) for key in ("input_tokens", "cache_read_tokens", "cache_write_tokens"))
+                    if "purpose" not in record.data:
+                        calls.append((record.ts, cost, view.context))
             for entry in entries(records):
                 rows.append((entry.ts, order, agent_id, entry))
                 order += 1
             view.state = "stopped"
         rows.sort(key=lambda row: (row[0], row[1]))
+        self.calls = [(cost, context) for _, cost, context in sorted(calls)]
         for ts, _, agent_id, entry in rows:
             due = [bill for bill in bills.get(agent_id, []) if bill[0] <= ts]
             bills[agent_id] = bills.get(agent_id, [])[len(due) :]
