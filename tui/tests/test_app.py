@@ -163,7 +163,7 @@ def test_a_slash_line_is_a_command_and_never_a_task(world: tuple[Path, Any]) -> 
             await send(pilot, "/model other")
             assert said(app, "Model is now other for role lead.") and "other" in status(app)
             await send(pilot, "/effort high")
-            assert "other high" in status(app)
+            assert "other - high" in status(app)
             await send(pilot, "/effort enormous")
             assert said(app, "No effort 'enormous'")
             await send(pilot, "/nonsense and more")

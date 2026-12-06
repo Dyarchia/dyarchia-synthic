@@ -84,7 +84,6 @@ class Board:
     def __init__(self) -> None:
         self.agents: dict[str, AgentView] = {}
         self.steps: list[Step] = []
-        self.spend: list[tuple[float, float]] = []
         self.started = 0.0
         self.run_dir: Path | None = None
         self._listeners: list[Listener] = []
@@ -106,7 +105,6 @@ class Board:
     def reset(self) -> None:
         self.agents.clear()
         self.steps.clear()
-        self.spend.clear()
         self._speaking.clear()
         self._pending.clear()
         self._billed.clear()
@@ -203,7 +201,6 @@ class Board:
             self._billed[agent_id] = cost
             target = self._speaking.get(agent_id) or view.steps[-1]
             target.cost += fresh
-            self.spend.append((time.time(), self.total))
             self.tell("change", target)
         if changed:
             self.tell("agent", view)
@@ -302,7 +299,6 @@ class Board:
                 order += 1
             view.state = "stopped"
         rows.sort(key=lambda row: (row[0], row[1]))
-        total = 0.0
         for ts, _, agent_id, entry in rows:
             due = [bill for bill in bills.get(agent_id, []) if bill[0] <= ts]
             bills[agent_id] = bills.get(agent_id, [])[len(due) :]
@@ -322,9 +318,6 @@ class Board:
                     view.state = entry.text
                 case _:
                     step = self._add(agent_id, entry.kind, entry.text, ts, cost=cost)
-            if cost:
-                total += cost
-                self.spend.append((step.ts, total))
         for view in self.agents.values():
             self._billed[view.id] = view.cost
             parent = self.agents.get(view.parent or "")

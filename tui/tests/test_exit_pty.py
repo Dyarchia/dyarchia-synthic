@@ -82,7 +82,8 @@ class Console:
     def __init__(self, home: Path, cwd: Path, argv: list[str], size: tuple[int, int]) -> None:
         self.home = home
         (home / ".synthic").mkdir(parents=True)
-        (home / ".synthic" / "policy.toml").write_text(POLICY, encoding="utf-8")
+        journal = f'{chr(10)}[journal]{chr(10)}dir = "{(home / "runs").as_posix()}"{chr(10)}'
+        (home / ".synthic" / "policy.toml").write_text(POLICY + journal, encoding="utf-8")
         env = {**os.environ, "SYNTHIC_HOME": str(home), "ANTHROPIC_API_KEY": "sk-test-not-used"}
         self.process = winpty.PtyProcess.spawn(argv, cwd=str(cwd), env=env, dimensions=size)
         self.seen = ""

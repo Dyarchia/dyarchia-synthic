@@ -86,8 +86,6 @@ HELP_KEYS = (
 )
 SCROLL_KEYS = ("up", "down", "pageup", "pagedown")
 RUNS_SHOWN = 30
-RUNS_LISTED = 6
-"""Runs the Panes view lists under the agents."""
 QUIT_WINDOW = 2.0
 QUIT_GRACE = 3.0
 HELP_CHROME = 10
@@ -146,6 +144,17 @@ def fitted(items: dict[str, Text], room: int, rule: Text) -> Text:
             break
         keep.pop(name, None)
     return rule.join(keep.values())
+
+
+def model_name(model_id: str, alias: str) -> str:
+    """``claude-opus-5-5`` and ``claude-3-5-sonnet-20241022`` as ``Opus 5.5`` and ``Sonnet 3.5``: the family and
+    the version, without the date of the snapshot. A model of another maker keeps the alias the policy gives it."""
+    words = model_id.split("-")
+    if words[0] != "claude":
+        return alias
+    family = [word for word in words[1:] if word.isalpha()]
+    version = [word for word in words[1:] if word.isdigit() and len(word) < 3]
+    return " ".join([*(word.capitalize() for word in family), ".".join(version)]).strip() or alias
 
 
 def usage(name: str) -> str:
@@ -219,18 +228,16 @@ class SynthicApp(App[None]):
 
     .side { width: 24; margin-right: 2; }
     .card { height: 2; margin-bottom: 1; }
-    .cards { height: 1fr; }
-    .runs { height: auto; }
     .centre { width: 1fr; }
     .dock { width: 36%; min-width: 34; max-width: 104; margin-left: 2; }
     .dock.wide { width: 34%; min-width: 36; }
     .detail-body { height: 1fr; }
     .detail-text { height: auto; }
-    Meters { height: 6; margin-top: 1; }
+    Meters { height: 6; margin-top: 1; max-width: 48; }
 
     .totals { height: 3; margin-bottom: 1; }
     .fleet { height: 1fr; }
-    .lane { width: 1fr; min-width: 26; max-width: 96; margin-right: 2; }
+    .lane { width: 1fr; min-width: 26; margin-right: 2; }
     .lane:last-child { margin-right: 0; }
     FleetHead { height: 3; }
 
@@ -448,12 +455,15 @@ class SynthicApp(App[None]):
         self.select(steps[at], follow=at == len(steps) - 1)
 
     def model_of(self, agent_id: str, effort: bool = False) -> str:
+        """The model of an agent as a person names it, and with ``effort`` the effort its role sets."""
         policy = self.loaded.policy
         view = self.board.agents.get(agent_id)
         role = policy.roles.get(view.role if view and view.role else policy.initial_role)
         if role is None:
             return ""
-        return f"{role.model} {role.effort or 'default'}" if effort else str(role.model)
+        spec = policy.models.get(role.model)
+        name = model_name(spec.id, str(role.model)) if spec else str(role.model)
+        return f"{name} - {role.effort}" if effort and role.effort else name
 
     def elapsed(self) -> float:
         if self.state == "working":
@@ -596,7 +606,6 @@ class SynthicApp(App[None]):
         self.state, self.started = "working", time.monotonic()
         self.focus_agent = ROOT
         self.refresh_prompt()
-        self.current().runs_changed()
         self.board.said(text)
         self.transcript.append(f"> {text}")
         work = self.runtime.resume(text) if resumed else self.runtime.run(text)
@@ -641,11 +650,6 @@ class SynthicApp(App[None]):
             self.run_id = run_id
             self.say(f"Run {run_id} is open: your next message continues it.")
         self.refresh_status()
-
-    def recent_runs(self) -> list[tuple[str, str]]:
-        """The id and the label of the last runs, read from their folders alone: no journal is parsed."""
-        runs = list_runs(self.loaded.policy.journal)[:RUNS_LISTED]
-        return [(path.name, run_name(path) or path.name) for path in runs]
 
     def clear(self) -> None:
         self.run_id, self.runtime, self.state, self.label = None, None, "idle", ""
@@ -765,7 +769,6 @@ class SynthicApp(App[None]):
                 self.say(f"Cannot rename the run: {error}", "bad")
                 return
             self.say(f"This run is now called {self.label!r}.")
-            self.current().runs_changed()
         self.refresh_status()
 
     def instructions(self, rest: str) -> None:
@@ -1191,7 +1194,7 @@ class SynthicApp(App[None]):
                 more = f" +{len(calls) - 1}" if len(calls) > 1 else ""
                 items["state"].append(f"  {calls[0].name} {ticking(self.board.now() - calls[0].ts)}{more}", style=tokens["tide"])
         else:
-            colour = {"idle": muted, "replied": muted, "delivered": tokens["moss"]}.get(self.state, tokens["down"])
+            colour = {"idle": tokens["ink"], "replied": tokens["ink"], "delivered": tokens["moss"], "stopped": muted, "cancelled": muted, "budget": tokens["sun"]}.get(self.state, tokens["down"])
             items["state"] = Text("waiting for you" if self.state == "replied" else self.state, style=colour)
         if self.board.agents:
             cap = policy.budget.dollars
@@ -1210,9 +1213,9 @@ class SynthicApp(App[None]):
             items["jobs"] = Text(f"{jobs} job{'s' if jobs > 1 else ''} running", style=tokens["sun"])
         if self.run_id:
             items["run"] = Text(f"run {self.run_id}", style=muted)
-        rule = Text(" │ ", style=tokens["hairline"])
-        room = self.size.width - PAGE_MARGIN - TABS_WIDTH - 1
-        line = Text.assemble(" ", fitted(items, room, rule))
+        rule = Text(" │ ", style=tokens["ink-faint"])
+        room = self.size.width - PAGE_MARGIN - TABS_WIDTH - 2
+        line = Text.assemble(("│ ", tokens["ink-faint"]), fitted(items, room, rule))
         line.no_wrap = True
         line.overflow = "ellipsis"
         self.query_one("#stats", Static).update(line)

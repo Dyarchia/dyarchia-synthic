@@ -37,9 +37,8 @@ CLIP = 8
 """Lines of a message a list of steps shows when the full text is on screen beside it."""
 NAME = 8
 """Columns the name of an agent takes before its entry, at least."""
-BARS = " ▁▂▃▄▅▆▇█"
-CHART = 48
-"""Columns the spend chart takes at most: wider, a short run draws a slab instead of a curve."""
+HEAD = 44
+"""Columns the figures of an agent take at most at the top of its lane, so a wide lane keeps them together."""
 
 
 class Empty(Static):
@@ -482,21 +481,6 @@ class AgentCard(Widget):
         return text
 
 
-class RunRow(Widget):
-    """A stored run in a list: its name, or its id when it has none. A click opens it."""
-
-    def __init__(self, run_id: str, label: str, **more: Any) -> None:
-        super().__init__(**more)
-        self.run_id, self.label = run_id, label
-
-    def on_click(self) -> None:
-        self.app.command(f"/resume {self.run_id}")
-
-    def render(self) -> Text:
-        named = self.label != self.run_id
-        return Text(cut(self.label, self.size.width), style=self.app.tokens["ink" if named else "ink-muted"], no_wrap=True)
-
-
 class View(Widget):
     """What every view answers to. ``rebuild`` draws it from the board; the rest keep it up to date."""
 
@@ -521,9 +505,6 @@ class View(Widget):
 
     def tick(self) -> None:
         pass
-
-    def runs_changed(self) -> None:
-        """A run was named, opened or started: a view that lists the runs draws the list again."""
 
     def choices(self) -> list[Step]:
         """The steps the selection moves through in this view."""
@@ -564,9 +545,6 @@ class PanesView(View):
                 yield Empty("No agents yet", classes="no-agents")
                 with VerticalScroll(classes="cards") as cards:
                     cards.can_focus = False
-                yield Head("RUNS", classes="head")
-                yield Rule(classes="rule")
-                yield Vertical(classes="runs")
             with Vertical(classes="centre"):
                 yield Head("", classes="head talk")
                 yield Rule(classes="rule")
@@ -585,15 +563,7 @@ class PanesView(View):
         cards = self.query_one(".cards", VerticalScroll)
         cards.remove_children()
         cards.mount(*[AgentCard(self.board, view, classes="card") for view in self.board.agents.values()])
-        self.runs_changed()
         self.selection_changed(full=True)
-
-    def runs_changed(self) -> None:
-        runs = self.query_one(".runs", Vertical)
-        runs.remove_children()
-        open_ = self.board.run_dir.name if self.board.run_dir else ""
-        rows = [RunRow(run_id, label, classes="row selected" if run_id == open_ else "row") for run_id, label in self.app.recent_runs()]
-        runs.mount(*(rows or [Empty("No runs yet")]))
 
     def selection_changed(self, full: bool = False) -> None:
         app, stream = self.app, self.query_one(Stream)
@@ -637,7 +607,7 @@ class PanesView(View):
 
 
 class Totals(Widget):
-    """The run in one band: what it is, how long, how much, and the spend over time."""
+    """The run in one band: what it is, how long, how much and in how many steps."""
 
     def __init__(self, board: Board, **more: Any) -> None:
         super().__init__(**more)
@@ -653,41 +623,12 @@ class Totals(Widget):
             ("SPENT", money(board.total), f"of {money(cap)}" if cap else "no cap"),
             ("STEPS", number(sum(view.calls for view in board.agents.values())), f"{len(board.agents)} agent{'' if len(board.agents) == 1 else 's'}"),
         ]
-        widths = [max(len(part) for part in cell) + 3 for cell in cells]
-        room = width - sum(widths) - 2
         rows = [Text(no_wrap=True), Text(no_wrap=True), Text(no_wrap=True)]
-        for cell, size in zip(cells, widths):
+        for cell in cells:
+            size = max(len(part) for part in cell) + 3
             for row, part, tone in zip(rows, cell, ("ink-muted", "ink", "ink-muted")):
                 row.append(part.ljust(size), style=tokens[tone])
-        room = min(room, CHART)
-        if room >= 16 and len(board.spend) > 1:
-            low, high = self.chart(room)
-            span = f"{time.strftime('%H:%M', time.localtime(board.started))} → {time.strftime('%H:%M', time.localtime(self.until()))}"
-            rows[0].append("  SPEND" + span.rjust(room - 5), style=tokens["ink-muted"])
-            rows[1].append("  " + high, style=tokens["ink-muted"])
-            rows[2].append("  " + low, style=tokens["ink-muted"])
-        return Text("\n").join(rows)
-
-    def until(self) -> float:
-        """Where the chart ends: now while the run works, its last spend once it has stopped."""
-        last = self.board.spend[-1][0]
-        return max(time.time(), last) if self.app.state == "working" else last
-
-    def chart(self, width: int) -> tuple[str, str]:
-        """Spend so far as an area two rows tall, eight levels to a row."""
-        board = self.board
-        start, end = board.started, self.until()
-        peak = board.spend[-1][1] or 1.0
-        low, high, at, spent = "", "", 0, 0.0
-        for column in range(width):
-            until = start + (end - start) * (column + 1) / width
-            while at < len(board.spend) and board.spend[at][0] <= until:
-                spent = board.spend[at][1]
-                at += 1
-            level = max(1, round(spent / peak * 16)) if spent else 0
-            low += BARS[min(8, level)]
-            high += BARS[max(0, level - 8)]
-        return low, high
+        return Text(chr(10)).join(rows)
 
 
 class FleetColumn(Vertical):
@@ -710,7 +651,7 @@ class FleetHead(Widget):
         self.board, self.view = board, view
 
     def render(self) -> Text:
-        app, view, width = self.app, self.view, self.size.width
+        app, view, width = self.app, self.view, min(self.size.width, HEAD)
         tokens = app.tokens
         tone = tokens["ink" if view.id == app.focus_agent else "ink-muted"]
         mark = badge(view.state, tokens)
