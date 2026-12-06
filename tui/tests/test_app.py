@@ -456,9 +456,9 @@ def test_a_plain_message_answers_the_question_the_agent_is_blocked_on(person: tu
             assert app.blocking_question() is not None
             for _ in range(150):
                 await pilot.pause(0.02)
-                if "Type your answer" in str(app.query_one("#ask", Static).render()):
+                if "Type your answer" in app.query_one("#box", Input).placeholder:
                     break
-            assert "Type your answer" in str(app.query_one("#ask", Static).render())
+            assert "Type your answer" in app.query_one("#box", Input).placeholder
             await send(pilot, "red")
             await settle(app, pilot)
             assert app.state == "delivered" and not app.board.waiting()
@@ -604,14 +604,14 @@ def crowd(app: SynthicApp) -> None:
     board.feed("root", "tool_start", "sh: sleep 9")
     board.feed("root", "tool_end", "sh job j1 running in 1.0s")
     board.measure("root", 0.5, 3, 4200)
-    app.state, app.started, app.run_id = "working", time.monotonic(), "20260101-abcdef"
+    app.state, app.started, app.run_id, app.label = "working", time.monotonic(), "20260101-abcdef", "the crowd"
     app.refresh_status()
 
 
 @pytest.mark.parametrize("width", [80, 120, 280])
 def test_the_status_line_holds_the_tabs_and_gives_up_items_in_a_fixed_order(world: tuple[Path, Any], width: int) -> None:
     project, load = world
-    marks = {"run": "run 2026", "agents": "agents", "steps": "steps", "context": "context", "model": "test", "cost": " $", "jobs": "1 job running", "waiting": "◆"}
+    marks = {"run": "run 2026", "name": "the crowd", "steps": "steps", "context": "context", "model": "test", "cost": " $", "jobs": "1 job running", "waiting": "◆"}
 
     async def scenario() -> None:
         app = SynthicApp(project, load, None)
@@ -624,7 +624,7 @@ def test_the_status_line_holds_the_tabs_and_gives_up_items_in_a_fixed_order(worl
             assert all(app.query_one(f"#tab-{key}").region.right <= stats.region.x for key in VIEWS)
             line = str(stats.render())
             assert len(line) <= stats.region.width and "…" not in line and "working" in line
-            assert all(part.strip() for part in line.removeprefix("│ ").split(" │ "))
+            assert all(part.strip() for part in line.split(" │ "))
             present = [name for name in STATUS_DROPS if marks[name] in line]
             assert present == list(STATUS_DROPS)[len(STATUS_DROPS) - len(present):]
             visible = screen_text(app)
@@ -945,7 +945,7 @@ def test_rename_names_the_open_run_and_the_one_about_to_start(world: tuple[Path,
 
     async def scenario() -> None:
         app = SynthicApp(project, load, lambda: provider)
-        async with app.run_test(size=(200, 40)) as pilot:
+        async with app.run_test(size=(120, 40)) as pilot:
             await send(pilot, "/rename")
             assert "Usage: /rename <name>" in app.transcript[-1]
             await send(pilot, "/rename  the plan ")
@@ -960,7 +960,7 @@ def test_rename_names_the_open_run_and_the_one_about_to_start(world: tuple[Path,
             assert app.label == ""
             await send(pilot, "two")
             await settle(app, pilot)
-            assert run_name(app.board.run_dir) == "" and f"run {app.run_id}" in status(app)
+            assert run_name(app.board.run_dir) == "" and "migration" not in status(app)
             await send(pilot, "/resume")
             menu = app.query_one("#menu", OptionList)
             labels = [str(menu.get_option_at_index(i).prompt) for i in range(menu.option_count)]

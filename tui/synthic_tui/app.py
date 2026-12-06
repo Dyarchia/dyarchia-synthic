@@ -86,6 +86,8 @@ HELP_KEYS = (
 )
 SCROLL_KEYS = ("up", "down", "pageup", "pagedown")
 RUNS_SHOWN = 30
+RUNS_LISTED = 6
+"""Runs the Panes view lists under the agents."""
 QUIT_WINDOW = 2.0
 QUIT_GRACE = 3.0
 HELP_CHROME = 10
@@ -93,7 +95,9 @@ TABS_WIDTH = sum(len(label) + 2 for label in VIEWS.values()) + len(VIEWS)
 """Columns the tabs take in the status line: each label with a space on both sides, and one space after it."""
 PAGE_MARGIN = 4
 """Columns the screen keeps free on both sides of the page."""
-STATUS_DROPS = ("run", "steps", "context", "model", "cost", "jobs", "waiting")
+STATUS_DROPS = ("run", "steps", "context", "model", "name", "cost", "jobs", "waiting")
+NAME_SHOWN = 28
+"""Columns of the name of a run the status line shows."""
 """The order in which the status line gives up its items when the window is narrow. The state is never given up."""
 
 
@@ -215,6 +219,8 @@ class SynthicApp(App[None]):
 
     .side { width: 24; margin-right: 2; }
     .card { height: 2; margin-bottom: 1; }
+    .cards { height: 1fr; }
+    .runs { height: auto; }
     .centre { width: 1fr; }
     .dock { width: 36%; min-width: 34; max-width: 104; margin-left: 2; }
     .dock.wide { width: 34%; min-width: 36; }
@@ -225,6 +231,7 @@ class SynthicApp(App[None]):
     .totals { height: 3; margin-bottom: 1; }
     .fleet { height: 1fr; }
     .lane { width: 1fr; min-width: 26; max-width: 96; margin-right: 2; }
+    .lane:last-child { margin-right: 0; }
     FleetHead { height: 3; }
 
     .table { width: 1fr; }
@@ -234,6 +241,7 @@ class SynthicApp(App[None]):
     #roster { height: 1; margin-top: 1; display: none; }
     #ask { height: auto; max-height: 8; margin-top: 1; display: none; }
     #notice { height: auto; margin-top: 1; display: none; }
+    #notice.help { background: $ground-raised; padding: 0 1; }
     #notice-scroll { height: auto; max-height: 35vh; }
     #notice-text { height: auto; color: $ink-muted; }
     #notice.bad #notice-text { color: $down; }
@@ -497,12 +505,14 @@ class SynthicApp(App[None]):
         self.query_one("#notice-text", Static).update(Text(line) if isinstance(line, str) else line)
         notice.set_class(style == "bad", "bad")
         self.help_open = scrollable
+        notice.set_class(scrollable, "help")
         notice.display = True
         self.query_one("#notice-scroll").scroll_home(animate=False)
         self.fit_notice()
 
     def hush(self) -> None:
         self.help_open = False
+        self.query_one("#notice").remove_class("help")
         self.query_one("#notice").display = False
         self.query_one("#notice-more").display = False
 
@@ -578,12 +588,15 @@ class SynthicApp(App[None]):
             self.say("\n".join(f"! {warning}" for warning in self.runtime.warnings))
         resumed = self.run_id is not None
         self.run_id = self.runtime.run_id
-        self.board.run_dir = self.runtime.run_dir
-        if self.label and not resumed:
+        if self.label and not resumed and self.board.run_dir is None:
             rename_run(self.runtime.run_dir, self.label)
+        elif not resumed:
+            self.label = ""
+        self.board.run_dir = self.runtime.run_dir
         self.state, self.started = "working", time.monotonic()
         self.focus_agent = ROOT
         self.refresh_prompt()
+        self.current().runs_changed()
         self.board.said(text)
         self.transcript.append(f"> {text}")
         work = self.runtime.resume(text) if resumed else self.runtime.run(text)
@@ -628,6 +641,11 @@ class SynthicApp(App[None]):
             self.run_id = run_id
             self.say(f"Run {run_id} is open: your next message continues it.")
         self.refresh_status()
+
+    def recent_runs(self) -> list[tuple[str, str]]:
+        """The id and the label of the last runs, read from their folders alone: no journal is parsed."""
+        runs = list_runs(self.loaded.policy.journal)[:RUNS_LISTED]
+        return [(path.name, run_name(path) or path.name) for path in runs]
 
     def clear(self) -> None:
         self.run_id, self.runtime, self.state, self.label = None, None, "idle", ""
@@ -747,6 +765,7 @@ class SynthicApp(App[None]):
                 self.say(f"Cannot rename the run: {error}", "bad")
                 return
             self.say(f"This run is now called {self.label!r}.")
+            self.current().runs_changed()
         self.refresh_status()
 
     def instructions(self, rest: str) -> None:
@@ -1074,17 +1093,17 @@ class SynthicApp(App[None]):
             return
         tokens = self.tokens
         text = Text()
-        for step in questions[:3]:
+        several = len(questions) > 1
+        for at, step in enumerate(questions[:3]):
+            text.append("\n" if at else "")
             text.append(badge("waiting", tokens))
-            text.append(f"  {name_of(self.board, step.agent)}  {elapsed(time.time() - step.ts)}  {step.ref}\n", style=tokens["ink-muted"])
-            text.append(step.text.strip() + "\n", style=tokens["ink"])
-        if self.blocking_question() is not None:
-            hint = "Type your answer"
-        else:
-            hint = "Answer with " + ("/answer <text>" if len(questions) == 1 else "/answer <id> <text>")
-        text.append(hint, style=tokens["ink-faint"])
+            ref = f"  {step.ref}" if several else ""
+            text.append(f"  {name_of(self.board, step.agent)}  {elapsed(time.time() - step.ts)}{ref}\n", style=tokens["ink-muted"])
+            text.append(step.text.strip(), style=tokens["ink"])
         bar.update(text)
         bar.display = True
+        if self.menu_mode is None:
+            self.query_one("#box", Input).placeholder = self.placeholder()
 
     def refresh_prompt(self) -> None:
         several = len(self.board.agents) > 1
@@ -1094,7 +1113,13 @@ class SynthicApp(App[None]):
 
     def placeholder(self) -> str:
         """What the empty box invites to: a task, or a message to the agent that would get it."""
-        return f"Message {name_of(self.board, self.target())}, or / for commands" if self.state == "working" else PLACEHOLDER
+        if self.state != "working":
+            return PLACEHOLDER
+        if (question := self.blocking_question()) is not None:
+            return f"Type your answer to {name_of(self.board, question.agent_id)}, or / for commands"
+        if len(self.board.waiting()) > 1:
+            return "Answer with /answer <id> <text>, or / for commands"
+        return f"Message {name_of(self.board, self.target())}, or / for commands"
 
     def refresh_roster(self) -> None:
         """With several agents, one row over the box counts them by state, each count in the colour of its state."""
@@ -1156,7 +1181,10 @@ class SynthicApp(App[None]):
         """The state of the run, written after the tabs: what no longer fits is left out, never cut in half."""
         tokens, policy = self.tokens, self.loaded.policy
         muted = tokens["ink-muted"]
-        items: dict[str, Text] = {"model": Text(self.model_of(self.focus_agent, effort=True), style=muted)}
+        items: dict[str, Text] = {}
+        if self.label:
+            items["name"] = Text(short(self.label, NAME_SHOWN), style=tokens["ink"])
+        items["model"] = Text(self.model_of(self.focus_agent, effort=True), style=muted)
         if self.state == "working":
             items["state"] = Text.assemble(("working ", tokens["tide"]), (elapsed(self.elapsed()), muted))
             if calls := [s for s in self.board.running() if s.agent == self.focus_agent]:
@@ -1181,7 +1209,7 @@ class SynthicApp(App[None]):
         if jobs := len(self.board.jobbed()):
             items["jobs"] = Text(f"{jobs} job{'s' if jobs > 1 else ''} running", style=tokens["sun"])
         if self.run_id:
-            items["run"] = Text(self.label or f"run {self.run_id}", style=muted)
+            items["run"] = Text(f"run {self.run_id}", style=muted)
         rule = Text(" │ ", style=tokens["hairline"])
         room = self.size.width - PAGE_MARGIN - TABS_WIDTH - 1
         line = Text.assemble(" ", fitted(items, room, rule))

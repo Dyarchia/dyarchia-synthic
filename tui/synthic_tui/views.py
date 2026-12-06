@@ -220,6 +220,27 @@ def outcome(step: Step, tokens: dict[str, str], now: float) -> Text:
     return Text(f"{step.result}{took}", style=tokens["down" if step.error else "ink-muted"])
 
 
+class ToolLine:
+    """A tool call on one row. Where the row is short the call gives way, never how it stands; the last line
+    of output of a running command comes last and only where there is room for it."""
+
+    def __init__(self, step: Step, call: str, how: Text, tokens: dict[str, str]) -> None:
+        self.step, self.call, self.how, self.tokens = step, call, how, tokens
+
+    def __rich_console__(self, console: Console, options: ConsoleOptions) -> RenderResult:
+        tokens, step, width = self.tokens, self.step, options.max_width
+        taken = 2 + (self.how.cell_len + 2 if self.how.plain else 0)
+        line = Text("● ", style=tokens["tide"] if step.result == "running" else tokens["ink-muted"], no_wrap=True, overflow="ellipsis")
+        line.append(cut(self.call, max(8, min(MEASURE, width - taken))), style=tokens["ink-muted"])
+        if self.how.plain:
+            line.append("  ")
+            line.append(self.how)
+        left = width - line.cell_len - 2
+        if step.tail and step.result == "running" and left >= 8:
+            line.append("  " + cut(step.tail, min(TAIL, left)), style=tokens["ink-faint"])
+        yield line
+
+
 def body(
     step: Step, tokens: dict[str, str], who: str = "", plain: bool = False, now: float = 0.0, clip: int = 0, width: int = NAME
 ) -> RenderableType:
@@ -234,14 +255,7 @@ def body(
         case "text":
             content = said(step.text, tokens, clip, not plain)
         case "tool":
-            dot = tokens["tide"] if step.result == "running" else muted
-            line = Text.assemble(("● ", dot), (brief(step.text) if plain else cut(step.text, MEASURE), muted))
-            if (how := outcome(step, tokens, now)).plain:
-                line.append("  ")
-                line.append(how)
-            if step.tail and step.result == "running":
-                line.append("  " + cut(step.tail, TAIL), style=tokens["ink-faint"])
-            content = line
+            content = ToolLine(step, brief(step.text) if plain else step.text, outcome(step, tokens, now), tokens)
         case "question":
             open_ = step.result == "waiting"
             content = Constrain(Text.assemble(("◆ ", tokens["clay"] if open_ else muted), (step.text, ink if open_ else muted)), MEASURE)
@@ -277,6 +291,7 @@ class Stream(VerticalScroll):
         self.items: dict[int, Entry] = {}
         self.marked: int | None = None
         self.last: bool | None = None
+        self.named: tuple[str, ...] = ()
 
     def on_resize(self) -> None:
         """A shorter list (a smaller window, a notice or a menu that opened under it) keeps showing its end."""
@@ -294,18 +309,29 @@ class Stream(VerticalScroll):
         self.items[step.n] = entry
         return entry
 
+    def names(self) -> tuple[str, ...]:
+        """The names written before the entries: those of every agent when the list mixes several, none otherwise."""
+        if self.agent_id is not None or len(self.board.agents) < 2:
+            return ()
+        return tuple(name_of(self.board, agent_id) for agent_id in self.board.agents)
+
     def _body(self, step: Step) -> RenderableType:
-        several = self.agent_id is None and len(self.board.agents) > 1
-        who = name_of(self.board, step.agent) if several else ""
-        width = max([NAME, *(len(name_of(self.board, agent_id)) for agent_id in self.board.agents)]) if several else NAME
-        return body(step, self.app.tokens, who, self.plain, self.board.now(), self.clip, min(width, 2 * NAME))
+        names = self.names()
+        who = name_of(self.board, step.agent) if names else ""
+        width = min(max([NAME, *map(len, names)]), 2 * NAME)
+        return body(step, self.app.tokens, who, self.plain, self.board.now(), self.clip, width)
+
+    def renamed(self) -> None:
+        """An agent appeared or took another name: entries drawn under the old names are drawn again."""
+        if self.names() != self.named:
+            self.rebuild(self.agent_id)
 
     def rebuild(self, agent_id: str | None = None) -> None:
         self.agent_id = agent_id
         view = None if agent_id is None else self.board.agents.get(agent_id)
         steps = self.board.steps if agent_id is None else (view.steps if view else [])
         self.remove_children()
-        self.items, self.last = {}, None
+        self.items, self.last, self.named = {}, None, self.names()
         self.mount(*[self._entry(step) for step in steps[-SHOWN:]])
         self.scroll_end(animate=False)
 
@@ -393,6 +419,14 @@ class Detail(Vertical):
         if step.kind in ("text", "end") and step.text.strip():
             self.query_one(".detail-text", Static).update(Prose(step.text, tokens, wrap_code=False))
             return
+        if step.kind == "question":
+            open_ = step.result == "waiting"
+            mark = badge("waiting", tokens) if open_ else Text(step.result, style=tokens["ink-muted"])
+            waited = Text(f"  {elapsed(self.board.now() - step.ts)}" if open_ else "", style=tokens["ink-muted"])
+            reply = Text.assemble(("REPLY\n", tokens["ink-muted"]), ("/answer ", tokens["ink"]), ("and your reply", tokens["ink-muted"]))
+            parts = [Text.assemble(mark, waited), Text(), Text(step.text, style=tokens["ink"]), *([Text(), reply] if open_ else [])]
+            self.query_one(".detail-text", Static).update(Group(*parts))
+            return
         tones = {"ink": tokens["ink"], "muted": tokens["ink-muted"], "up": tokens["up"], "down": tokens["down"]}
         text = Text()
         for tone, line in self.board.detail(step, fetch)[:2000]:
@@ -448,6 +482,21 @@ class AgentCard(Widget):
         return text
 
 
+class RunRow(Widget):
+    """A stored run in a list: its name, or its id when it has none. A click opens it."""
+
+    def __init__(self, run_id: str, label: str, **more: Any) -> None:
+        super().__init__(**more)
+        self.run_id, self.label = run_id, label
+
+    def on_click(self) -> None:
+        self.app.command(f"/resume {self.run_id}")
+
+    def render(self) -> Text:
+        named = self.label != self.run_id
+        return Text(cut(self.label, self.size.width), style=self.app.tokens["ink" if named else "ink-muted"], no_wrap=True)
+
+
 class View(Widget):
     """What every view answers to. ``rebuild`` draws it from the board; the rest keep it up to date."""
 
@@ -472,6 +521,9 @@ class View(Widget):
 
     def tick(self) -> None:
         pass
+
+    def runs_changed(self) -> None:
+        """A run was named, opened or started: a view that lists the runs draws the list again."""
 
     def choices(self) -> list[Step]:
         """The steps the selection moves through in this view."""
@@ -499,6 +551,9 @@ class ColumnView(View):
     def step_changed(self, step: Step) -> None:
         self.query_one(Stream).change(step)
 
+    def agent_changed(self, view: AgentView) -> None:
+        self.query_one(Stream).renamed()
+
 
 class PanesView(View):
     def compose(self) -> ComposeResult:
@@ -509,6 +564,9 @@ class PanesView(View):
                 yield Empty("No agents yet", classes="no-agents")
                 with VerticalScroll(classes="cards") as cards:
                     cards.can_focus = False
+                yield Head("RUNS", classes="head")
+                yield Rule(classes="rule")
+                yield Vertical(classes="runs")
             with Vertical(classes="centre"):
                 yield Head("", classes="head talk")
                 yield Rule(classes="rule")
@@ -527,7 +585,15 @@ class PanesView(View):
         cards = self.query_one(".cards", VerticalScroll)
         cards.remove_children()
         cards.mount(*[AgentCard(self.board, view, classes="card") for view in self.board.agents.values()])
+        self.runs_changed()
         self.selection_changed(full=True)
+
+    def runs_changed(self) -> None:
+        runs = self.query_one(".runs", Vertical)
+        runs.remove_children()
+        open_ = self.board.run_dir.name if self.board.run_dir else ""
+        rows = [RunRow(run_id, label, classes="row selected" if run_id == open_ else "row") for run_id, label in self.app.recent_runs()]
+        runs.mount(*(rows or [Empty("No runs yet")]))
 
     def selection_changed(self, full: bool = False) -> None:
         app, stream = self.app, self.query_one(Stream)
@@ -728,7 +794,7 @@ class FleetView(View):
         self.query_one(Totals).refresh()
 
 
-COLUMNS = (("TIME", 5, False), ("AGENT", 8, False), ("#", 4, True), ("ACTION", 0, False), ("RESULT", 14, False), ("TOOK", 6, True), ("COST", 8, True))
+COLUMNS = (("TIME", 5, False), ("AGENT", 8, False), ("#", 4, True), ("ACTION", 0, False), ("RESULT", 14, False), ("DURATION", 8, True), ("COST", 8, True))
 """Name, width and whether it is a figure, set to the right. ``ACTION`` takes the room that is left."""
 
 
