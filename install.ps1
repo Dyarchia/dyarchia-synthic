@@ -19,6 +19,11 @@ if ($actual -ne $expected) {
     Remove-Item $zip
     throw "Checksum mismatch for $($asset.name)"
 }
+$running = Get-Process $name -ErrorAction SilentlyContinue | Where-Object { $_.Path -like "$target\*" }
+if ($running) {
+    Remove-Item $zip
+    throw "$name is running (process $($running.Id -join ', ')). Close it and run this again."
+}
 if (Test-Path $target) { Remove-Item $target -Recurse -Force }
 Expand-Archive $zip -DestinationPath $target
 Remove-Item $zip
