@@ -11,7 +11,10 @@ import time
 from typing import Any
 
 from rich.console import Console, ConsoleOptions, Group, RenderableType, RenderResult
-from rich.markdown import CodeBlock, Heading, Markdown
+from rich.constrain import Constrain
+from rich.cells import cell_len
+from rich.markdown import BlockQuote, CodeBlock, Heading, ListElement, Markdown, Paragraph
+from rich.table import Table
 from rich.text import Text
 from rich.theme import Theme
 from textual.app import ComposeResult
@@ -25,10 +28,18 @@ from .theme import elapsed, money, number, seconds, state_mark
 
 VIEWS = {"column": "Column", "panes": "Panes", "fleet": "Fleet", "ledger": "Ledger"}
 SHOWN = 400
+"""Steps a list keeps on screen; older ones stay in the journal and in ``synthic show``."""
 TAIL = 60
 """Characters of the last output line shown beside a running command."""
-"""Steps a list keeps on screen; older ones stay in the journal and in ``synthic show``."""
+MEASURE = 100
+"""Columns a line of prose may take. Code blocks, tables and tool lines are not prose: they use the room there is."""
+CLIP = 8
+"""Lines of a message a list of steps shows when the full text is on screen beside it."""
+NAME = 8
+"""Columns the name of an agent takes before its entry, at least."""
 BARS = " ▁▂▃▄▅▆▇█"
+CHART = 48
+"""Columns the spend chart takes at most: wider, a short run draws a slab instead of a curve."""
 
 
 class Empty(Static):
@@ -58,20 +69,70 @@ class FlatHeading(Heading):
         yield self.text
 
 
+def narrow(options: ConsoleOptions) -> ConsoleOptions:
+    return options.update(max_width=min(options.max_width, MEASURE))
+
+
+class FlatParagraph(Paragraph):
+    def __rich_console__(self, console: Console, options: ConsoleOptions) -> RenderResult:
+        yield Constrain(self.text, MEASURE)
+
+
+class FlatList(ListElement):
+    def __rich_console__(self, console: Console, options: ConsoleOptions) -> RenderResult:
+        yield from super().__rich_console__(console, narrow(options))
+
+
+class FlatQuote(BlockQuote):
+    def __rich_console__(self, console: Console, options: ConsoleOptions) -> RenderResult:
+        yield from super().__rich_console__(console, narrow(options))
+
+
 class FlatCode(CodeBlock):
-    """A code block as it was written, on the sunken ground, with no syntax colours."""
+    """A code block as it was written, with no syntax colours: one sunken rectangle as wide as its longest line.
+    Where the reader has little room and came for the shape of the text, its lines are cut instead of folded."""
+
+    wrap = True
+
+    @classmethod
+    def create(cls, markdown: Markdown, token: Any) -> FlatCode:
+        block = super().create(markdown, token)
+        block.wrap = getattr(markdown, "wrap_code", True)
+        return block
 
     def __rich_console__(self, console: Console, options: ConsoleOptions) -> RenderResult:
-        yield Text(str(self.text).rstrip(), style=console.get_style("markdown.code_block"))
+        lines = str(self.text).rstrip().expandtabs(4).splitlines() or [""]
+        width = max(cell_len(line) for line in lines)
+        block = chr(10).join(f" {line}{' ' * (width - cell_len(line))} " for line in lines)
+        yield Text(block, style=console.get_style("markdown.code_block"), no_wrap=not self.wrap, overflow="ellipsis")
+
+
+def literal(markup: str) -> str:
+    """``markup`` with every backslash outside code doubled, so Markdown prints it: a model writes Windows
+    paths in its prose, and the one before the dot of a ``.synthic`` folder must not be lost."""
+    out, fenced = [], False
+    for line in markup.split(chr(10)):
+        if line.lstrip().startswith("```"):
+            fenced = not fenced
+        elif not fenced and "\\" in line:
+            parts = line.split("`")
+            line = "`".join(part.replace("\\", "\\\\") if at % 2 == 0 else part for at, part in enumerate(parts))
+        out.append(line)
+    return chr(10).join(out)
 
 
 class Prose(Markdown):
     """What the model says, as Markdown drawn in ink alone: structure stays, colour and weight do not."""
 
-    elements = {**Markdown.elements, "heading_open": FlatHeading, "fence": FlatCode, "code_block": FlatCode}
+    elements = {
+        **Markdown.elements, "heading_open": FlatHeading, "fence": FlatCode, "code_block": FlatCode,
+        "paragraph_open": FlatParagraph, "bullet_list_open": FlatList, "ordered_list_open": FlatList,
+        "blockquote_open": FlatQuote,
+    }
 
-    def __init__(self, markup: str, tokens: dict[str, str]) -> None:
-        super().__init__(markup)
+    def __init__(self, markup: str, tokens: dict[str, str], wrap_code: bool = True) -> None:
+        super().__init__(literal(markup))
+        self.wrap_code = wrap_code
         ink, muted, sunken = tokens["ink"], tokens["ink-muted"], tokens["ground-sunken"]
         plain = {f"markdown.{name}": ink for name in ("paragraph", "text", "strong", "em", "emph", "s", "item", "list")}
         heads = {f"markdown.h{level}": ink for level in range(1, 8)}
@@ -114,48 +175,83 @@ def brief(line: str) -> str:
     return " ".join("…/" + word.rsplit("/", 1)[1] if word.count("/") > 1 else word for word in line.split(" "))
 
 
+def headline(text: str) -> str:
+    """The first line of a message that says something. A message that opens with a code block says so,
+    since the first line of a drawing or of a listing tells nothing."""
+    lines = [line.strip() for line in text.strip().splitlines()]
+    if lines and lines[0].startswith("```"):
+        inside = next((at for at, line in enumerate(lines[1:]) if line.startswith("```")), len(lines) - 1)
+        return f"code block, {inside} line{'' if inside == 1 else 's'}"
+    first = next((line for line in lines if line), "")
+    return first.lstrip("#> ").replace("**", "").replace("`", "")
+
+
+def said(text: str, tokens: dict[str, str], clip: int = 0, wrap_code: bool = True) -> RenderableType:
+    """What the model said, as Markdown; with ``clip``, its first lines and how many more there are."""
+    lines = text.strip().splitlines()
+    if not clip or len(lines) <= clip:
+        return Prose(text, tokens, wrap_code)
+    more = len(lines) - clip
+    note = Text(f"… {more} more line{'' if more == 1 else 's'}", style=tokens["ink-faint"])
+    return Group(Prose(chr(10).join(lines[:clip]), tokens, wrap_code), note)
+
+
+def led(who: str, width: int, content: RenderableType, tokens: dict[str, str]) -> RenderableType:
+    """An entry with the name of its agent in a column of its own, so every entry starts at the same place."""
+    grid = Table.grid(padding=(0, 2))
+    grid.add_column(width=width, no_wrap=True, style=tokens["ink-muted"])
+    grid.add_column()
+    grid.add_row(cut(who, width), content)
+    return grid
+
+
 def outcome(step: Step, tokens: dict[str, str], now: float) -> Text:
-    """How a tool call stands: its age while it runs, that it went on as a job, or how it ended."""
+    """How a tool call stands: its age while it runs, that it went on as a job, or how it ended. A call that
+    is not a command and went well says nothing: the line of the call is the whole news."""
     if step.result == "running":
         return Text(f"running {ticking(now - step.ts)}", style=tokens["tide"])
     if step.job:
         if step.result.endswith("running"):
             return Text(f"still running as job {step.job} after {seconds(step.seconds or 0.0)}", style=tokens["sun"])
         return Text(step.result, style=tokens["ink-muted"])
+    if step.name != "sh" and step.result == "ok":
+        return Text()
     took = f" in {seconds(step.seconds)}" if step.seconds is not None else ""
     return Text(f"{step.result}{took}", style=tokens["down" if step.error else "ink-muted"])
 
 
-def body(step: Step, tokens: dict[str, str], who: str = "", plain: bool = False, now: float = 0.0) -> RenderableType:
-    """One step as an entry of a conversation."""
+def body(
+    step: Step, tokens: dict[str, str], who: str = "", plain: bool = False, now: float = 0.0, clip: int = 0, width: int = NAME
+) -> RenderableType:
+    """One step as an entry of a conversation. ``who`` names its agent, in a column ``width`` wide; ``plain``
+    is for a narrow list: paths of a tool line are shortened and code is cut, not folded; ``clip`` shortens what
+    the model said."""
     ink, muted = tokens["ink"], tokens["ink-muted"]
-    lead = Text(f"{who}  ", style=muted) if who else Text()
+    content: RenderableType
     match step.kind:
         case "user":
-            return Text.assemble(lead, ("> " + step.text, ink))
-        case "text" if plain or who:
-            return Text.assemble(lead, (step.text.strip(), ink))
+            content = Constrain(Text("> " + step.text, style=ink), MEASURE)
         case "text":
-            return Prose(step.text, tokens)
+            content = said(step.text, tokens, clip, not plain)
         case "tool":
             dot = tokens["tide"] if step.result == "running" else muted
-            line = Text.assemble(lead, ("● ", dot), (brief(step.text) if plain else step.text, muted), "  ", outcome(step, tokens, now))
+            line = Text.assemble(("● ", dot), (brief(step.text) if plain else cut(step.text, MEASURE), muted))
+            if (how := outcome(step, tokens, now)).plain:
+                line.append("  ")
+                line.append(how)
             if step.tail and step.result == "running":
                 line.append("  " + cut(step.tail, TAIL), style=tokens["ink-faint"])
-            return line
+            content = line
         case "question":
             open_ = step.result == "waiting"
-            return Text.assemble(lead, ("◆ ", tokens["clay"] if open_ else muted), (step.text, ink if open_ else muted))
+            content = Constrain(Text.assemble(("◆ ", tokens["clay"] if open_ else muted), (step.text, ink if open_ else muted)), MEASURE)
         case "end":
             glyph, colour = state_mark(step.result)
-            mark = Text.assemble(lead, (f"{glyph} {step.result}", tokens[colour]))
-            if not step.text.strip():
-                return mark
-            if plain or who:
-                return Text.assemble(lead, (step.text.strip() + "\n", ink), mark)
-            return Group(Prose(step.text, tokens), mark)
+            mark = Text(f"{glyph} {step.result}", style=tokens[colour])
+            content = Group(said(step.text, tokens, clip, not plain), mark) if step.text.strip() else mark
         case _:
-            return Text.assemble(lead, ("! ", tokens["sun"]), (step.text, muted))
+            content = Constrain(Text.assemble(("! ", tokens["sun"]), (step.text, muted)), MEASURE)
+    return led(who, width, content, tokens) if who else content
 
 
 class Entry(Static):
@@ -172,14 +268,20 @@ class Stream(VerticalScroll):
 
     can_focus = False
 
-    def __init__(self, board: Board, agent_id: str | None = None, plain: bool = False, **more: Any) -> None:
+    def __init__(self, board: Board, agent_id: str | None = None, plain: bool = False, clip: int = 0, **more: Any) -> None:
         super().__init__(**more)
         self.board = board
         self.agent_id = agent_id
         self.plain = plain
+        self.clip = clip
         self.items: dict[int, Entry] = {}
         self.marked: int | None = None
         self.last: bool | None = None
+
+    def on_resize(self) -> None:
+        """A shorter list (a smaller window, a notice or a menu that opened under it) keeps showing its end."""
+        if self.app.follow:
+            self.scroll_end(animate=False)
 
     def mine(self, step: Step) -> bool:
         return self.agent_id is None or step.agent == self.agent_id
@@ -194,8 +296,9 @@ class Stream(VerticalScroll):
 
     def _body(self, step: Step) -> RenderableType:
         several = self.agent_id is None and len(self.board.agents) > 1
-        who = name_of(self.board, step.agent) if several and step.agent != ROOT else ""
-        return body(step, self.app.tokens, who, self.plain, self.board.now())
+        who = name_of(self.board, step.agent) if several else ""
+        width = max([NAME, *(len(name_of(self.board, agent_id)) for agent_id in self.board.agents)]) if several else NAME
+        return body(step, self.app.tokens, who, self.plain, self.board.now(), self.clip, min(width, 2 * NAME))
 
     def rebuild(self, agent_id: str | None = None) -> None:
         self.agent_id = agent_id
@@ -275,7 +378,7 @@ class Detail(Vertical):
             head.set("DETAIL")
             self.query_one(".detail-text", Static).update(Text("Nothing selected", style=tokens["ink-faint"]))
             return
-        head.set("DETAIL", f"{name_of(self.board, step.agent)} · step {step.n} · {time.strftime('%H:%M:%S', time.localtime(step.ts))}")
+        head.set("DETAIL", f"{name_of(self.board, step.agent)}  #{step.n}  {time.strftime('%H:%M:%S', time.localtime(step.ts))}")
         self.draw(step, fetch=False)
         self.query_one(".detail-body", VerticalScroll).scroll_home(animate=False)
         if self.pending is not None:
@@ -287,6 +390,9 @@ class Detail(Vertical):
         if fetch and step is not self.app.selected:
             return
         tokens = self.app.tokens
+        if step.kind in ("text", "end") and step.text.strip():
+            self.query_one(".detail-text", Static).update(Prose(step.text, tokens, wrap_code=False))
+            return
         tones = {"ink": tokens["ink"], "muted": tokens["ink-muted"], "up": tokens["up"], "down": tokens["down"]}
         text = Text()
         for tone, line in self.board.detail(step, fetch)[:2000]:
@@ -375,7 +481,7 @@ class View(Widget):
 class ColumnView(View):
     def compose(self) -> ComposeResult:
         yield Empty("No conversation yet")
-        yield Stream(self.board, classes="measure")
+        yield Stream(self.board)
 
     def sync(self) -> None:
         drawn = bool(self.board.steps)
@@ -407,7 +513,7 @@ class PanesView(View):
                 yield Head("", classes="head talk")
                 yield Rule(classes="rule")
                 yield Empty("No steps yet", classes="no-steps")
-                yield Stream(self.board, plain=True)
+                yield Stream(self.board, plain=True, clip=CLIP)
             yield Detail(self.board, meters=True, classes="dock")
 
     def sync(self) -> None:
@@ -479,7 +585,7 @@ class Totals(Widget):
             ("RUN", app.run_id or "no run", app.cwd.name),
             ("ELAPSED", elapsed(app.elapsed()), "from " + time.strftime("%H:%M", time.localtime(board.started)) if board.started else ""),
             ("SPENT", money(board.total), f"of {money(cap)}" if cap else "no cap"),
-            ("STEPS", number(sum(view.calls for view in board.agents.values())), f"{len(board.agents)} agents"),
+            ("STEPS", number(sum(view.calls for view in board.agents.values())), f"{len(board.agents)} agent{'' if len(board.agents) == 1 else 's'}"),
         ]
         widths = [max(len(part) for part in cell) + 3 for cell in cells]
         room = width - sum(widths) - 2
@@ -487,18 +593,24 @@ class Totals(Widget):
         for cell, size in zip(cells, widths):
             for row, part, tone in zip(rows, cell, ("ink-muted", "ink", "ink-muted")):
                 row.append(part.ljust(size), style=tokens[tone])
-        if room >= 16 and board.spend:
+        room = min(room, CHART)
+        if room >= 16 and len(board.spend) > 1:
             low, high = self.chart(room)
-            span = f"{time.strftime('%H:%M', time.localtime(board.started))} → {time.strftime('%H:%M')}"
+            span = f"{time.strftime('%H:%M', time.localtime(board.started))} → {time.strftime('%H:%M', time.localtime(self.until()))}"
             rows[0].append("  SPEND" + span.rjust(room - 5), style=tokens["ink-muted"])
             rows[1].append("  " + high, style=tokens["ink-muted"])
             rows[2].append("  " + low, style=tokens["ink-muted"])
         return Text("\n").join(rows)
 
+    def until(self) -> float:
+        """Where the chart ends: now while the run works, its last spend once it has stopped."""
+        last = self.board.spend[-1][0]
+        return max(time.time(), last) if self.app.state == "working" else last
+
     def chart(self, width: int) -> tuple[str, str]:
         """Spend so far as an area two rows tall, eight levels to a row."""
         board = self.board
-        start, end = board.started, max(time.time(), board.spend[-1][0])
+        start, end = board.started, self.until()
         peak = board.spend[-1][1] or 1.0
         low, high, at, spent = "", "", 0, 0.0
         for column in range(width):
@@ -539,7 +651,8 @@ class FleetHead(Widget):
         name = cut(name_of(self.board, view.id), width - len(mark.plain) - 1)
         model, cost = cut(app.model_of(view.id, effort=True), width - 10), money(view.cost)
         steps = f"{view.calls} step{'' if view.calls == 1 else 's'}"
-        context = number(view.context)
+        limit = app.compact_limit(view.id)
+        context = f"{number(view.context)}/{number(limit)}" if limit else number(view.context)
         text = Text(no_wrap=True)
         text.append(name + " " * max(1, width - len(name) - len(mark.plain)), style=tone)
         text.append(mark)
@@ -615,18 +728,22 @@ class FleetView(View):
         self.query_one(Totals).refresh()
 
 
-COLUMNS = (("TIME", 5, False), ("AGENT", 8, False), ("STEP", 4, True), ("ACTION", 0, False), ("RESULT", 14, False), ("TOOK", 6, True), ("COST", 7, True))
-FIXED = sum(size for _, size, _ in COLUMNS) + 2 * (len(COLUMNS) - 1)
+COLUMNS = (("TIME", 5, False), ("AGENT", 8, False), ("#", 4, True), ("ACTION", 0, False), ("RESULT", 14, False), ("TOOK", 6, True), ("COST", 8, True))
+"""Name, width and whether it is a figure, set to the right. ``ACTION`` takes the room that is left."""
 
 
-def ledger_cells(width: int, cells: list[tuple[str, str]]) -> Text:
-    """One row of the ledger: every cell cut or padded to its column, figures to the right."""
+def ledger_cells(width: int, cells: list[tuple[str, str]], several: bool) -> Text:
+    """One row of the ledger: every cell cut or padded to its column. A run of one agent has no AGENT column."""
+    pairs = [(column, cell) for column, cell in zip(COLUMNS, cells) if several or column[0] != "AGENT"]
+    fixed = sum(size for (_, size, _), _ in pairs) + 2 * (len(pairs) - 1)
     text = Text(no_wrap=True)
-    for (_, size, right), (value, style) in zip(COLUMNS, cells):
-        size = size or max(10, width - FIXED)
+    for (_, size, right), (value, style) in pairs:
+        size = size or max(10, width - fixed)
         value = cut(value, size)
-        text.append(value.rjust(size) if right else value.ljust(size), style=style)
-        text.append("  ")
+        pad = " " * (size - cell_len(value))
+        text.append(pad if right else "")
+        text.append(value, style=style)
+        text.append(("" if right else pad) + "  ")
     text.right_crop(2)
     return text
 
@@ -634,7 +751,7 @@ def ledger_cells(width: int, cells: list[tuple[str, str]]) -> Text:
 class LedgerHead(Widget):
     def render(self) -> Text:
         muted = self.app.tokens["ink-muted"]
-        return ledger_cells(self.size.width, [(name, muted) for name, _, _ in COLUMNS])
+        return ledger_cells(self.size.width, [(name, muted) for name, _, _ in COLUMNS], len(self.app.board.agents) > 1)
 
 
 class Row(Widget):
@@ -648,8 +765,7 @@ class Row(Widget):
     def render(self) -> Text:
         tokens, step = self.app.tokens, self.step
         ink, muted = tokens["ink"], tokens["ink-muted"]
-        first = step.text.strip().splitlines()[0] if step.text.strip() else ""
-        first = brief(first) if step.kind == "tool" else first
+        first = brief(step.text.strip().splitlines()[0]) if step.kind == "tool" and step.text.strip() else headline(step.text)
         action = {"user": "> " + first, "question": "◆ " + first, "note": "! " + first}.get(step.kind, first)
         result, tone = step.result, muted
         took = seconds(step.seconds) if step.seconds is not None else ""
@@ -658,9 +774,9 @@ class Row(Widget):
         elif step.job and step.result.endswith("running"):
             tone = tokens["sun"]
         elif step.kind == "question" and step.result == "waiting":
-            tone = tokens["clay"]
+            result, tone = badge("waiting", tokens).plain, str(badge("waiting", tokens).style)
         elif step.kind == "end":
-            tone = tokens[state_mark(step.result)[1]]
+            result, tone = badge(step.result, tokens).plain, str(badge(step.result, tokens).style)
         elif step.error:
             tone = tokens["down"]
         return ledger_cells(self.size.width, [
@@ -671,7 +787,7 @@ class Row(Widget):
             (result, tone),
             (took, muted),
             (money(step.cost) if step.cost else "", ink),
-        ])
+        ], len(self.board.agents) > 1)
 
 
 class LedgerView(View):
@@ -714,6 +830,14 @@ class LedgerView(View):
             self.rows[step.n].refresh()
         if step is self.app.selected:
             self.query_one(Detail).show(step)
+
+    def agent_changed(self, view: AgentView) -> None:
+        """The AGENT column appears with the second agent: every row is then drawn again."""
+        several = len(self.board.agents) > 1
+        if several != getattr(self, "several", False):
+            self.several = several
+            for widget in (*self.query(Row), *self.query(LedgerHead)):
+                widget.refresh()
 
     def selection_changed(self) -> None:
         chosen = self.app.selected

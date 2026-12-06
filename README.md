@@ -77,7 +77,8 @@ several questions open, `/answer <id> <text>` says which one).
 The tabs in the status line, under the message box, draw the same run in four ways. Click one, or press Ctrl+T to
 move through them: `Column` (one conversation), `Panes` (agents, conversation, and the full text of a step), `Fleet`
 (the agents side by side) and `Ledger` (one row per step, with time and cost). Shift+Up and Shift+Down change the
-agent you talk to; Ctrl+Up and Ctrl+Down move the selected step.
+agent you talk to; Ctrl+Up and Ctrl+Down move the selected step. `/rename <name>` gives the run a name, shown by
+`/resume` and `synthic runs` in place of its first task; `/help` lists every command.
 
 ```text
 Command                          What it does

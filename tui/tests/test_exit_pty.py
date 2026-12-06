@@ -145,7 +145,7 @@ def launch(tmp_path: Path):
 
 
 def ready(console: Console) -> None:
-    assert console.wait_for("Write a task", START_WAIT), "the interface did not start"
+    assert console.wait_for("/ for commands", START_WAIT), "the interface did not start"
     time.sleep(0.5)
 
 

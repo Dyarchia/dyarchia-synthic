@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+import io
 import re
 import sys
 import time
@@ -11,6 +12,7 @@ from types import SimpleNamespace
 from typing import Any
 
 import pytest
+from rich.console import Console
 from textual.events import Click
 from textual.widgets import Input, OptionList, Static
 
@@ -95,6 +97,14 @@ async def send(pilot: Any, line: str) -> None:
 
 def status(app: SynthicApp) -> str:
     return str(app.query_one("#stats", Static).render())
+
+
+def printed(widget: Any, width: int = 200) -> str:
+    """What a widget draws, as text: an entry may be a table or Markdown, which ``str`` does not spell out."""
+    console = Console(width=width, file=io.StringIO(), color_system=None)
+    visual = widget.render()
+    console.print(getattr(visual, "_renderable", visual))
+    return console.file.getvalue()
 
 
 def said(app: SynthicApp, piece: str) -> bool:
@@ -318,7 +328,7 @@ def test_several_agents_and_a_question_reach_every_view(world: tuple[Path, Any])
             assert step(app, "tool", "sf project deploy").cost == pytest.approx(0.5)
             deploy = step(app, "tool", "sf project deploy")
             assert deploy.result == "exit 1" and deploy.error and deploy.seconds == 12.5
-            assert "◆ 1 waiting" in status(app) and "3 of 4 agents" in status(app)
+            assert "◆ 1 waiting" in status(app) and app.roster == "4 agents  ● 2 working  ◆ 1 waiting  1 ended"
 
             await send(pilot, "/view fleet")
             await pilot.pause(0.1)
@@ -340,7 +350,8 @@ def test_several_agents_and_a_question_reach_every_view(world: tuple[Path, Any])
             assert len(panes.query_one(Stream).items) == len(board.agents["a1"].steps) == 2
             await send(pilot, "/view column")
             column = app.query_one("#column").query_one(Stream)
-            assert any("apex" in str(entry.render()) for entry in column.items.values())
+            shown = [printed(entry) for entry in column.items.values()]
+            assert any("apex" in text for text in shown), shown
             board.answered("a2-q1")
             assert board.agents["a2"].state == "working" and not board.waiting()
 
@@ -786,7 +797,7 @@ def rows_text(app: SynthicApp, key: str) -> str:
     view = app.query_one(f"#{key}")
     if key == "ledger":
         return "\n".join(str(row.render()) for row in view.query(Row))
-    return "\n".join(str(entry.render()) for entry in view.query(Entry))
+    return "\n".join(printed(entry) for entry in view.query(Entry))
 
 
 def test_a_running_call_ticks_in_every_view_and_only_its_row_is_drawn(
@@ -922,7 +933,7 @@ def test_a_slow_command_is_seen_ticking_with_its_last_line_and_settles_to_its_ti
             await settle(app, pilot)
             final = step(app, "tool", "time.sleep").seconds
             assert final is not None and final >= 3.0
-            last = rows_text(app, "column").splitlines()[-2]
+            last = next(line for line in rows_text(app, "column").splitlines() if line.startswith("● sh"))
             assert "running" not in last and f"ok in {final:.1f}".replace(".", ",") in last
 
     asyncio.run(scenario())
@@ -957,5 +968,65 @@ def test_rename_names_the_open_run_and_the_one_about_to_start(world: tuple[Path,
             await pilot.press("escape")
             await send(pilot, f"/resume {first.name}")
             assert app.label == "migration"
+
+    asyncio.run(scenario())
+
+
+def test_what_the_model_said_reads_the_same_in_every_view(world: tuple[Path, Any]) -> None:
+    """A fenced block is drawn, never printed with its fences; a Windows path keeps its backslashes; the ledger
+    names a message that opens with a block, and has an AGENT column only when there are several agents."""
+    project, load = world
+    PATH = "C:" + chr(92) + "Users" + chr(92) + "me" + chr(92) + ".synthic" + chr(92) + "cat.txt"
+    drawing = "```\n  /^_^\n ( o.o )\n```"
+
+    async def scenario() -> None:
+        app = SynthicApp(project, load, None)
+        async with app.run_test(size=(160, 44)) as pilot:
+            board = app.board
+            board.said("draw a cat")
+            board.feed("root", "agent_start", "lead: draw a cat")
+            board.feed("root", "text", drawing)
+            board.feed("root", "text", "\n\nSaved in " + PATH)
+            board.ended("replied", "")
+            for key in VIEWS:
+                await send(pilot, f"/view {key}")
+                await pilot.pause(0.05)
+                view = app.query_one(f"#{key}")
+                if key == "ledger":
+                    text = rows_text(app, key)
+                    assert "code block, 2 lines" in text and "AGENT" not in str(view.query_one("LedgerHead").render())
+                else:
+                    text = rows_text(app, key)
+                    assert "( o.o )" in text and PATH in text
+                assert "```" not in text
+                if key in ("panes", "ledger"):
+                    detail = printed(view.query_one(".detail-text", Static))
+                    assert "( o.o )" in detail and "```" not in detail
+            board.feed("a1", "agent_start", "apex: its part")
+            await pilot.pause(0.05)
+            assert "AGENT" in str(app.query_one("#ledger").query_one("LedgerHead").render())
+
+    asyncio.run(scenario())
+
+
+def test_the_end_of_the_conversation_stays_on_screen_when_the_list_gets_shorter(world: tuple[Path, Any]) -> None:
+    project, load = world
+    tall = "```" + chr(10) + chr(10).join(f"row {n:02d}" for n in range(30)) + chr(10) + "```"
+    provider = ScriptedProvider([reply(text(tall)), done("Drawn.")])
+
+    async def scenario() -> None:
+        app = SynthicApp(project, load, lambda: provider, task="draw")
+        async with app.run_test(size=(100, 20)) as pilot:
+            await settle(app, pilot)
+            stream = app.query_one("#column").query_one(Stream)
+            assert stream.max_scroll_y > 0 and stream.scroll_y == stream.max_scroll_y
+            await pilot.resize_terminal(100, 14)
+            await pilot.pause(0.3)
+            assert stream.scroll_y == stream.max_scroll_y
+            await send(pilot, "/help")
+            await pilot.pause(0.2)
+            await pilot.press("escape")
+            await pilot.pause(0.2)
+            assert stream.scroll_y == stream.max_scroll_y
 
     asyncio.run(scenario())

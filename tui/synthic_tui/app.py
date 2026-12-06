@@ -89,13 +89,11 @@ RUNS_SHOWN = 30
 QUIT_WINDOW = 2.0
 QUIT_GRACE = 3.0
 HELP_CHROME = 10
-MENU_WIDTH = 64
-"""Columns of the command menu, its padding and its scrollbar included."""
 TABS_WIDTH = sum(len(label) + 2 for label in VIEWS.values()) + len(VIEWS)
 """Columns the tabs take in the status line: each label with a space on both sides, and one space after it."""
 PAGE_MARGIN = 4
 """Columns the screen keeps free on both sides of the page."""
-STATUS_DROPS = ("run", "agents", "steps", "context", "model", "cost", "jobs", "waiting")
+STATUS_DROPS = ("run", "steps", "context", "model", "cost", "jobs", "waiting")
 """The order in which the status line gives up its items when the window is narrow. The state is never given up."""
 
 
@@ -152,13 +150,11 @@ def usage(name: str) -> str:
 
 
 def menu_row(name: str, tokens: dict[str, str]) -> Text:
-    """A command in the menu: its name, what it does, and the other words that mean it at the right edge."""
-    left = f"/{name:<13} {COMMANDS[name]}"
-    other = " ".join(alias for alias, target in ALIASES.items() if target == name)
-    room = MENU_WIDTH - 3
-    row = Text(left, no_wrap=True)
+    """A command in the menu: its name, what it does, and in faint ink the other words that mean it."""
+    row = Text(f"/{name:<13} {COMMANDS[name]}", no_wrap=True)
+    other = ", ".join(alias for alias, target in ALIASES.items() if target == name)
     if other:
-        row.append(" " * max(2, room - len(left) - len(other)) + other, style=tokens["ink-faint"])
+        row.append(f"  {other}", style=tokens["ink-faint"])
     return row
 
 
@@ -213,28 +209,29 @@ class SynthicApp(App[None]):
     .rule { height: 1; margin: 0; color: $hairline; }
     .entry { height: auto; }
     .entry.gap { margin-top: 1; }
-    .lane .entry.tool, .centre .entry.tool { height: 1; text-wrap: nowrap; text-overflow: ellipsis; }
+    .entry.tool { text-wrap: nowrap; text-overflow: ellipsis; }
+    .lane .entry.tool, .centre .entry.tool { height: 1; }
     .entry.selected, .row.selected, .card.selected { background: $ground-selected; }
-    .measure { max-width: 120; }
 
-    .side { width: 26; margin-right: 2; }
+    .side { width: 24; margin-right: 2; }
     .card { height: 2; margin-bottom: 1; }
     .centre { width: 1fr; }
-    .dock { width: 36%; min-width: 34; max-width: 60; margin-left: 2; }
-    .dock.wide { width: 40%; min-width: 36; max-width: 64; }
+    .dock { width: 36%; min-width: 34; max-width: 104; margin-left: 2; }
+    .dock.wide { width: 34%; min-width: 36; }
     .detail-body { height: 1fr; }
     .detail-text { height: auto; }
     Meters { height: 6; margin-top: 1; }
 
     .totals { height: 3; margin-bottom: 1; }
     .fleet { height: 1fr; }
-    .lane { width: 1fr; min-width: 26; margin-right: 2; }
+    .lane { width: 1fr; min-width: 26; max-width: 96; margin-right: 2; }
     FleetHead { height: 3; }
 
     .table { width: 1fr; }
     .rows { height: 1fr; }
     .row { height: 1; }
 
+    #roster { height: 1; margin-top: 1; display: none; }
     #ask { height: auto; max-height: 8; margin-top: 1; display: none; }
     #notice { height: auto; margin-top: 1; display: none; }
     #notice-scroll { height: auto; max-height: 35vh; }
@@ -245,7 +242,7 @@ class SynthicApp(App[None]):
         height: auto; max-height: 12; max-width: 96; margin-top: 1; padding: 0 1; display: none;
         background: $ground-raised; border: none;
     }
-    #menu.commands { max-width: 64; }
+    #menu.commands { max-width: 72; }
     #menu > .option-list--option-highlighted { background: $ground-selected; color: $ink; text-style: none; }
     #entry { height: 2; margin-top: 1; border-bottom: solid $line-control; }
     #entry.under { margin-top: 0; }
@@ -297,6 +294,7 @@ class SynthicApp(App[None]):
         self.leaving = False
         self.help_open = False
         self.label = ""
+        self.roster = ""
         """The name of the open run, or the one waiting for the run the next message starts."""
 
     @property
@@ -309,6 +307,7 @@ class SynthicApp(App[None]):
             yield PanesView(self.board, id="panes")
             yield FleetView(self.board, id="fleet")
             yield LedgerView(self.board, id="ledger")
+        yield Static("", id="roster")
         yield Static("", id="ask")
         with Vertical(id="notice"):
             with Notice(id="notice-scroll") as scroll:
@@ -511,8 +510,8 @@ class SynthicApp(App[None]):
         """Let an open help use every row the rest of the screen can spare, and no more."""
         scroll = self.query_one("#notice-scroll")
         if self.help_open:
-            ask = self.query_one("#ask")
-            taken = HELP_CHROME + (ask.outer_size.height if ask.display else 0)
+            above = [widget for widget in (self.query_one("#ask"), self.query_one("#roster")) if widget.display]
+            taken = HELP_CHROME + sum(widget.outer_size.height for widget in above)
             scroll.styles.max_height = max(3, self.size.height - taken)
         else:
             scroll.styles.max_height = None
@@ -584,6 +583,7 @@ class SynthicApp(App[None]):
             rename_run(self.runtime.run_dir, self.label)
         self.state, self.started = "working", time.monotonic()
         self.focus_agent = ROOT
+        self.refresh_prompt()
         self.board.said(text)
         self.transcript.append(f"> {text}")
         work = self.runtime.resume(text) if resumed else self.runtime.run(text)
@@ -604,6 +604,7 @@ class SynthicApp(App[None]):
             await runtime.close()
             if self.is_running:
                 self.refresh_ask()
+                self.refresh_prompt()
                 self.refresh_status()
 
     def running(self) -> bool:
@@ -932,7 +933,7 @@ class SynthicApp(App[None]):
         self.query_one("#menu", OptionList).display = False
         self.query_one("#entry").remove_class("under")
         self.query_one("#views").remove_class("veiled")
-        self.query_one("#box", Input).placeholder = PLACEHOLDER
+        self.query_one("#box", Input).placeholder = self.placeholder()
 
     def highlighted(self) -> str | None:
         menu = self.query_one("#menu", OptionList)
@@ -1088,6 +1089,32 @@ class SynthicApp(App[None]):
     def refresh_prompt(self) -> None:
         several = len(self.board.agents) > 1
         self.query_one("#prompt", Static).update(f"{name_of(self.board, self.target())} > " if several else "> ")
+        if self.menu_mode is None:
+            self.query_one("#box", Input).placeholder = self.placeholder()
+
+    def placeholder(self) -> str:
+        """What the empty box invites to: a task, or a message to the agent that would get it."""
+        return f"Message {name_of(self.board, self.target())}, or / for commands" if self.state == "working" else PLACEHOLDER
+
+    def refresh_roster(self) -> None:
+        """With several agents, one row over the box counts them by state, each count in the colour of its state."""
+        roster = self.query_one("#roster", Static)
+        views = list(self.board.agents.values())
+        roster.display = len(views) > 1
+        if not roster.display:
+            return
+        tokens = self.tokens
+        line = Text(f"{len(views)} agents", style=tokens["ink-muted"], no_wrap=True)
+        counts = {state: sum(view.state == state for view in views) for state in LIVE}
+        ended = len(views) - sum(counts.values())
+        for state, count in counts.items():
+            if count:
+                line.append("  ")
+                line.append(badge(state, tokens, f"{count} {state}"))
+        if ended:
+            line.append(f"  {ended} ended", style=tokens["ink-muted"])
+        self.roster = line.plain
+        roster.update(line)
 
     def tick(self) -> None:
         """Once a second. A tick that falls due while the app is shutting down finds no screen to draw on."""
@@ -1149,9 +1176,6 @@ class SynthicApp(App[None]):
                 items["context"] = Text(f"context {number(view.context)}/{number(limit)}", style=muted)
             count = sum(v.calls for v in self.board.agents.values())
             items["steps"] = Text(f"{number(count)} step{'' if count == 1 else 's'}", style=muted)
-            live = [v for v in self.board.agents.values() if v.state in LIVE]
-            if len(self.board.agents) > 1:
-                items["agents"] = Text(f"{len(live)} of {len(self.board.agents)} agents", style=muted)
             if waiting := len(self.board.waiting()):
                 items["waiting"] = Text(f"◆ {waiting} waiting", style=tokens["clay"])
         if jobs := len(self.board.jobbed()):
@@ -1164,6 +1188,7 @@ class SynthicApp(App[None]):
         line.no_wrap = True
         line.overflow = "ellipsis"
         self.query_one("#stats", Static).update(line)
+        self.refresh_roster()
 
 
 def run(cwd: Path, load: Load, factory: Callable[[], Provider] | None = None, task: str = "") -> int:

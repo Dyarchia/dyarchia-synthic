@@ -78,8 +78,12 @@ STATES = {
     "delivered": ("✓", "moss"),
     "replied": ("○", "ink-muted"),
     "idle": ("○", "ink-muted"),
+    "stopped": ("■", "ink-muted"),
+    "cancelled": ("■", "ink-muted"),
+    "budget": ("■", "sun"),
 }
-"""The glyph and the colour of each state; any other state is a failure and reads in ``down``."""
+"""The glyph and the colour of each state. A run the human stopped or the budget ended did not fail: only a
+state that is not listed here is a failure and reads in ``down``."""
 
 
 def state_mark(state: str) -> tuple[str, str]:
