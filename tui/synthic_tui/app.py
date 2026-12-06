@@ -39,8 +39,10 @@ from synthic.transcript import markdown
 from synthic.types import Provider
 
 from .board import LIVE, ROOT, Board, Step, ticking
-from .theme import THEMES, elapsed, money, number, register
-from .views import VIEWS, AgentPicked, ColumnView, FleetView, LedgerView, PanesView, StepPicked, View, badge, name_of
+from .chrome import Status, identity, menu_row, question_bar, roster_row, status_line
+from .sheet import SHEET
+from .theme import GLYPHS, MEASURES, THEMES, money, number, paint, register
+from .views import VIEWS, AgentPicked, ColumnView, FleetView, LedgerView, PanesView, StepPicked, View, name_of
 
 Load = Callable[[dict[str, Any] | None], LoadedPolicy]
 
@@ -88,17 +90,6 @@ SCROLL_KEYS = ("up", "down", "pageup", "pagedown")
 RUNS_SHOWN = 30
 QUIT_WINDOW = 2.0
 QUIT_GRACE = 3.0
-HELP_CHROME = 10
-TABS_WIDTH = sum(len(label) + 2 for label in VIEWS.values()) + len(VIEWS)
-"""Columns the tabs take in the status line: each label with a space on both sides, and one space after it."""
-PAGE_MARGIN = 4
-"""Columns the screen keeps free on both sides of the page."""
-STATUS_DROPS = ("run", "title", "steps", "context", "model", "name", "cost", "jobs", "waiting")
-NAME_SHOWN = 28
-"""Columns of the name of a run the status line shows."""
-"""The order in which the status line gives up its items when the window is narrow. The state is never given up.
-``title`` is how the first message begins, shown for a session without a name; ``name`` is one a person gave."""
-
 
 def last_line(path: Path) -> str:
     """The last non-empty line of a command's output file, read from its end; empty when there is none yet."""
@@ -130,21 +121,7 @@ def shown(path: Path, width: int = 0) -> str:
         return text
     tail = text[len(text) - (width - 1):]
     cut = min((tail.find(sep) for sep in ("\\", "/") if sep in tail), default=-1)
-    return "…" + (tail[cut:] if cut >= 0 else tail)
-
-
-def fitted(items: dict[str, Text], room: int, rule: Text) -> Text:
-    """The status items that fit in ``room`` columns, joined by ``rule``: items are dropped in ``STATUS_DROPS`` order."""
-    keep = dict(items)
-
-    def width() -> int:
-        return sum(item.cell_len for item in keep.values()) + rule.cell_len * (len(keep) - 1)
-
-    for name in STATUS_DROPS:
-        if width() <= room:
-            break
-        keep.pop(name, None)
-    return rule.join(keep.values())
+    return GLYPHS["more"] + (tail[cut:] if cut >= 0 else tail)
 
 
 def model_name(model_id: str, alias: str) -> str:
@@ -161,15 +138,6 @@ def model_name(model_id: str, alias: str) -> str:
 def usage(name: str) -> str:
     """How a command is written, in full: ``/answer [id] <text>``."""
     return f"/{name} {USAGE[name]}" if name in USAGE else f"/{name}"
-
-
-def menu_row(name: str, tokens: dict[str, str]) -> Text:
-    """A command in the menu: its name, what it does, and in faint ink the other words that mean it."""
-    row = Text(f"/{name:<13} {COMMANDS[name]}", no_wrap=True)
-    other = ", ".join(alias for alias, target in ALIASES.items() if target == name)
-    if other:
-        row.append(f"  {other}", style=tokens["ink-faint"])
-    return row
 
 
 def remembered() -> str:
@@ -204,70 +172,7 @@ class Notice(VerticalScroll):
 class SynthicApp(App[None]):
     TITLE = "Synthic"
     ENABLE_COMMAND_PALETTE = False
-    CSS = """
-    Screen { layout: vertical; background: $background; color: $ink; padding: 1 2 0 2; overflow: hidden; }
-    Static, Rule, VerticalScroll, HorizontalScroll, Vertical, Horizontal { background: transparent; }
-    VerticalScroll { scrollbar-size-vertical: 1; }
-    HorizontalScroll { scrollbar-size-horizontal: 1; }
-
-    .tab { width: auto; margin-right: 1; padding: 0 1; color: $ink-muted; }
-    .tab:hover { color: $ink; background: $ground-hover; }
-    .tab.active { color: $accent; text-style: bold; background: $ground-selected; }
-    #stats { width: 1fr; }
-    .empty { height: 1; color: $ink-faint; text-wrap: nowrap; text-overflow: ellipsis; }
-    #views { height: 1fr; min-height: 3; }
-    #views.veiled { opacity: 45%; }
-    View { height: 1fr; }
-
-    .head { height: 1; }
-    .rule { height: 1; margin: 0; color: $hairline; }
-    .entry { height: auto; }
-    .entry.gap { margin-top: 1; }
-    .entry.user { background: $ground-raised; }
-    .entry.tool { text-wrap: nowrap; text-overflow: ellipsis; }
-    .lane .entry.tool, .centre .entry.tool { height: 1; }
-    .entry.selected, .row.selected, .card.selected { background: $ground-selected; }
-
-    .side { width: 24; margin-right: 2; }
-    .card { height: 2; margin-bottom: 1; }
-    .centre { width: 1fr; }
-    .dock { width: 36%; min-width: 34; max-width: 104; margin-left: 2; }
-    .dock.wide { width: 34%; min-width: 36; }
-    .detail-body { height: 1fr; }
-    .detail-text { height: auto; }
-    Meters { height: 6; margin-top: 1; max-width: 48; }
-
-    .totals { height: 3; margin-bottom: 1; }
-    .fleet { height: 1fr; }
-    .lane { width: 1fr; min-width: 26; margin-right: 2; }
-    .lane:last-child { margin-right: 0; }
-    FleetHead { height: 3; }
-
-    .table { width: 1fr; }
-    .rows { height: 1fr; }
-    .row { height: 1; }
-
-    #roster { height: 1; margin-top: 1; display: none; }
-    #ask { height: auto; max-height: 8; margin-top: 1; display: none; }
-    #notice { height: auto; margin-top: 1; display: none; }
-    #notice.help { background: $ground-raised; padding: 0 1; }
-    #notice-scroll { height: auto; max-height: 35vh; }
-    #notice-text { height: auto; color: $ink-muted; }
-    #notice.bad #notice-text { color: $down; }
-    #notice-more { height: 1; color: $ink-faint; display: none; }
-    #menu {
-        height: auto; max-height: 12; max-width: 96; margin-top: 1; padding: 0 1; display: none;
-        background: $ground-raised; border: none;
-    }
-    #menu.commands { max-width: 72; }
-    #menu > .option-list--option-highlighted { background: $ground-selected; color: $ink; text-style: none; }
-    #entry { height: 2; margin-top: 1; border-bottom: solid $line-control; }
-    #entry.under { margin-top: 0; }
-    #prompt { width: auto; color: $ink-muted; }
-    #box, #box:focus { width: 1fr; height: 1; padding: 0; border: none; background: transparent; }
-    #box > .input--placeholder, #box > .input--suggestion { color: $ink-faint; }
-    #status { height: 1; }
-    """
+    CSS = SHEET
     BINDINGS = [
         Binding("ctrl+c", "leave", show=False, priority=True),
         Binding("ctrl+d", "eof", show=False, priority=True),
@@ -335,7 +240,7 @@ class SynthicApp(App[None]):
         menu.can_focus = False
         yield menu
         with Horizontal(id="entry"):
-            yield Static("> ", id="prompt")
+            yield Static(f"{GLYPHS['user']} ", id="prompt")
             yield Input(placeholder=PLACEHOLDER, id="box")
         with Horizontal(id="status"):
             for key in VIEWS:
@@ -360,14 +265,13 @@ class SynthicApp(App[None]):
         Terminals that do not know the sequence ignore it.
         """
         if self._driver is not None:
-            self._driver.write(f"\x1b]11;{self.tokens['ground']}\x1b\\" if on else "\x1b]111\x1b\\")
+            self._driver.write(f"\x1b]11;{paint(self.tokens, 'ground')}\x1b\\" if on else "\x1b]111\x1b\\")
 
     def on_unmount(self) -> None:
         self.paint_terminal(False)
 
     def identity(self) -> Text:
-        """What the screen says about itself, once: the name and version, and where it works."""
-        return Text.assemble(("Synthic", self.tokens["ink"]), f" {__version__}\n", shown(self.cwd, self.size.width - PAGE_MARGIN))
+        return identity(self.tokens, __version__, shown(self.cwd, self.size.width - MEASURES["page_margin"]))
 
     """The views."""
 
@@ -533,7 +437,7 @@ class SynthicApp(App[None]):
         scroll = self.query_one("#notice-scroll")
         if self.help_open:
             above = [widget for widget in (self.query_one("#ask"), self.query_one("#roster")) if widget.display]
-            taken = HELP_CHROME + sum(widget.outer_size.height for widget in above)
+            taken = MEASURES["help_chrome"] + sum(widget.outer_size.height for widget in above)
             scroll.styles.max_height = max(3, self.size.height - taken)
         else:
             scroll.styles.max_height = None
@@ -546,9 +450,9 @@ class SynthicApp(App[None]):
         cue.display = self.help_open and scroll.max_scroll_y > 0
         if cue.display:
             if scroll.max_scroll_y - scroll.scroll_y >= 1:
-                text = "▼ more below: Up, Down, PageUp, PageDown or the wheel scroll, Esc closes"
+                text = f"{GLYPHS['more_below']} more below: Up, Down, PageUp, PageDown or the wheel scroll, Esc closes"
             else:
-                text = "▲ end of the list, Esc closes"
+                text = f"{GLYPHS['end_of_list']} end of the list, Esc closes"
             cue.update(text)
 
     def on_resize(self) -> None:
@@ -597,7 +501,7 @@ class SynthicApp(App[None]):
         self.runtime.on_output(self.engine_output)
         self.hush()
         if self.runtime.warnings:
-            self.say("\n".join(f"! {warning}" for warning in self.runtime.warnings))
+            self.say("\n".join(f"{GLYPHS['note']} {warning}" for warning in self.runtime.warnings))
         resumed = self.run_id is not None
         self.run_id = self.runtime.run_id
         if self.label and not resumed and self.board.run_dir is None:
@@ -609,7 +513,7 @@ class SynthicApp(App[None]):
         self.focus_agent = ROOT
         self.refresh_prompt()
         self.board.said(text)
-        self.transcript.append(f"> {text}")
+        self.transcript.append(f"{GLYPHS['user']} {text}")
         work = self.runtime.resume(text) if resumed else self.runtime.run(text)
         self.job = asyncio.create_task(self.follow_run(self.runtime, work))
         self.refresh_status()
@@ -656,7 +560,7 @@ class SynthicApp(App[None]):
     def title_of(self) -> str:
         """What a person calls the open session: the name it was given, or else how its first message begins."""
         first = next((step.text for step in self.board.steps if step.kind == "user"), "")
-        return self.label or short(first, NAME_SHOWN)
+        return self.label or short(first, MEASURES["name_shown"])
 
     def clear(self) -> None:
         self.run_id, self.runtime, self.state, self.label = None, None, "idle", ""
@@ -712,7 +616,7 @@ class SynthicApp(App[None]):
             self.say(str(error.args[0]), "bad")
             return
         self.board.said(text, agent_id, "redirect" if redirect else "")
-        self.transcript.append(f"> {'(redirect) ' if redirect else ''}{text}")
+        self.transcript.append(f"{GLYPHS['user']} {'(redirect) ' if redirect else ''}{text}")
 
     def command(self, line: str) -> None:
         """Run a ``/`` command. Nothing typed after a slash ever reaches the model as a task."""
@@ -722,9 +626,9 @@ class SynthicApp(App[None]):
         match word:
             case "help":
                 rows = "\n".join(
-                    f"  /{name:<13} {about}" + (f": {usage(name)}" if name in USAGE else "") for name, about in COMMANDS.items()
+                    f"  /{name:<{MEASURES['command']}} {about}" + (f": {usage(name)}" if name in USAGE else "") for name, about in COMMANDS.items()
                 )
-                keys = "\n".join(f"  {key:<9} {about}" for key, about in HELP_KEYS)
+                keys = "\n".join(f"  {key:<{MEASURES['key']}} {about}" for key, about in HELP_KEYS)
                 self.say(f"Commands\n{rows}\n\nKeys\n{keys}", scrollable=True)
             case "exit":
                 self.call_later(self.action_quit)
@@ -834,7 +738,7 @@ class SynthicApp(App[None]):
             return
         self.board.answered(question.id)
         self.board.said(text, question.agent_id, f"answer {question.id}")
-        self.transcript.append(f"> (answer {question.id}) {text}")
+        self.transcript.append(f"{GLYPHS['user']} (answer {question.id}) {text}")
         self.refresh_ask()
 
     def context(self) -> str:
@@ -979,11 +883,14 @@ class SynthicApp(App[None]):
             typed = value[1:]
             names = [name for name in COMMANDS if name.startswith(typed)]
             names += [name for alias, name in ALIASES.items() if alias.startswith(typed) and name not in names]
-            found = [(name, menu_row(name, self.tokens)) for name in names]
+            found = [(name, menu_row(self.tokens, name, COMMANDS[name], self.aliases_of(name))) for name in names]
             self.menu_mode, self.options = "commands", found
             self.fill_menu(found)
         elif self.menu_mode == "commands":
             self.close_menu()
+
+    def aliases_of(self, name: str) -> list[str]:
+        return [alias for alias, target in ALIASES.items() if target == name]
 
     def on_option_list_option_selected(self, event: OptionList.OptionSelected) -> None:
         mode, choice = self.menu_mode, event.option.id
@@ -1101,15 +1008,8 @@ class SynthicApp(App[None]):
         if not questions:
             bar.display = False
             return
-        tokens = self.tokens
-        text = Text()
-        several = len(questions) > 1
-        for at, step in enumerate(questions[:3]):
-            text.append("\n" if at else "")
-            text.append(badge("waiting", tokens))
-            ref = f"  {step.ref}" if several else ""
-            text.append(f"  {name_of(self.board, step.agent)}  {elapsed(time.time() - step.ts)}{ref}\n", style=tokens["ink-muted"])
-            text.append(step.text.strip(), style=tokens["ink"])
+        asked = [(name_of(self.board, step.agent), time.time() - step.ts, step.ref, step.text) for step in questions]
+        text = question_bar(self.tokens, asked)
         bar.update(text)
         bar.display = True
         if self.menu_mode is None:
@@ -1117,7 +1017,7 @@ class SynthicApp(App[None]):
 
     def refresh_prompt(self) -> None:
         several = len(self.board.agents) > 1
-        self.query_one("#prompt", Static).update(f"{name_of(self.board, self.target())} > " if several else "> ")
+        self.query_one("#prompt", Static).update(f"{name_of(self.board, self.target())} {GLYPHS['user']} " if several else f"{GLYPHS['user']} ")
         if self.menu_mode is None:
             self.query_one("#box", Input).placeholder = self.placeholder()
 
@@ -1138,16 +1038,8 @@ class SynthicApp(App[None]):
         roster.display = len(views) > 1
         if not roster.display:
             return
-        tokens = self.tokens
-        line = Text(f"{len(views)} agents", style=tokens["ink-muted"], no_wrap=True)
         counts = {state: sum(view.state == state for view in views) for state in LIVE}
-        ended = len(views) - sum(counts.values())
-        for state, count in counts.items():
-            if count:
-                line.append("  ")
-                line.append(badge(state, tokens, f"{count} {state}"))
-        if ended:
-            line.append(f"  {ended} ended", style=tokens["ink-muted"])
+        line = roster_row(self.tokens, len(views), counts, len(views) - sum(counts.values()))
         self.roster = line.plain
         roster.update(line)
 
@@ -1189,42 +1081,26 @@ class SynthicApp(App[None]):
 
     def refresh_status(self) -> None:
         """The state of the run, written after the tabs: what no longer fits is left out, never cut in half."""
-        tokens, policy = self.tokens, self.loaded.policy
-        muted = tokens["ink-muted"]
-        items: dict[str, Text] = {}
-        if title := self.title_of():
-            items["name" if self.label else "title"] = Text(short(title, NAME_SHOWN), style=tokens["ink"])
-        items["model"] = Text(self.model_of(self.focus_agent, effort=True), style=muted)
-        if self.state == "working":
-            items["state"] = Text.assemble(("working ", tokens["tide"]), (elapsed(self.elapsed()), muted))
-            if calls := [s for s in self.board.running() if s.agent == self.focus_agent]:
-                more = f" +{len(calls) - 1}" if len(calls) > 1 else ""
-                items["state"].append(f"  {calls[0].name} {ticking(self.board.now() - calls[0].ts)}{more}", style=tokens["tide"])
-        else:
-            colour = {"idle": tokens["ink"], "replied": tokens["ink"], "delivered": tokens["moss"], "stopped": muted, "cancelled": muted, "budget": tokens["sun"]}.get(self.state, tokens["down"])
-            items["state"] = Text("waiting for you" if self.state == "replied" else self.state, style=colour)
-        if self.board.agents:
-            cap = policy.budget.dollars
-            spent = self.board.total
-            warn = cap and spent >= 0.8 * cap
-            items["cost"] = Text(money(spent) + (f" of {money(cap)}" if cap else ""), style=tokens["sun"] if warn else muted)
-            view = self.board.agents.get(self.focus_agent)
-            limit = self.compact_limit(self.focus_agent)
-            if view is not None and limit:
-                items["context"] = Text(f"context {number(view.context)}/{number(limit)}", style=muted)
-            count = sum(v.calls for v in self.board.agents.values())
-            items["steps"] = Text(f"{number(count)} step{'' if count == 1 else 's'}", style=muted)
-            if waiting := len(self.board.waiting()):
-                items["waiting"] = Text(f"◆ {waiting} waiting", style=tokens["clay"])
-        if jobs := len(self.board.jobbed()):
-            items["jobs"] = Text(f"{jobs} job{'s' if jobs > 1 else ''} running", style=tokens["sun"])
-        if self.run_id:
-            items["run"] = Text(f"session {self.run_id}", style=muted)
-        rule = Text(" │ ", style=tokens["ink-faint"])
-        room = self.size.width - PAGE_MARGIN - TABS_WIDTH - 2
-        line = Text.assemble(("│ ", tokens["ink-faint"]), fitted(items, room, rule))
-        line.no_wrap = True
-        line.overflow = "ellipsis"
+        view = self.board.agents.get(self.focus_agent)
+        limit = self.compact_limit(self.focus_agent)
+        title = self.title_of()
+        status = Status(
+            title=short(title, MEASURES["name_shown"]) if title else "",
+            named=bool(self.label),
+            model=self.model_of(self.focus_agent, effort=True),
+            state=self.state,
+            elapsed=self.elapsed(),
+            calls=[(call.name, ticking(self.board.now() - call.ts)) for call in self.board.running() if call.agent == self.focus_agent],
+            agents=bool(self.board.agents),
+            spent=self.board.total,
+            cap=self.loaded.policy.budget.dollars,
+            context=(view.context, limit) if view is not None and limit else None,
+            steps=sum(v.calls for v in self.board.agents.values()),
+            waiting=len(self.board.waiting()),
+            jobs=len(self.board.jobbed()),
+            run_id=self.run_id,
+        )
+        line = status_line(self.tokens, status, self.size.width, VIEWS.values())
         self.query_one("#stats", Static).update(line)
         self.refresh_roster()
 

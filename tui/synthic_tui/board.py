@@ -339,7 +339,7 @@ class Board:
         return step.kind != "tool" or step.fetched or step.result == "running" or self.run_dir is None
 
     def detail(self, step: Step, fetch: bool = True) -> list[tuple[str, str]]:
-        """Lines of ``(tone, text)`` with tone ``ink``, ``muted``, ``up`` or ``down``.
+        """Lines of ``(tone, text)`` with tone ``ink``, ``muted``, ``up``, ``down`` or ``call``, the line of the call.
 
         A live tool step knows its line and not its input or output. ``fetch`` reads them from the
         journal, once, when the call has ended: that parses the whole journal of the agent, so whoever
@@ -349,7 +349,7 @@ class Board:
             return [("ink", line) for line in step.text.splitlines()]
         if fetch and not self.known(step):
             self._fetch(step)
-        lines = [("muted", f"● {step.text}"), ("muted", "")]
+        lines = [("call", step.text), ("muted", "")]
         tool_input = step.input or {}
         if step.name == "edit" and tool_input.get("old"):
             old, new = str(tool_input.get("old", "")).splitlines(), str(tool_input.get("new", "")).splitlines()

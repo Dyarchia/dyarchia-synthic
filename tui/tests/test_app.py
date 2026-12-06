@@ -21,8 +21,10 @@ from synthic.cli import TUI_DEFAULTS
 from synthic.journal import run_name
 from synthic.policy import LoadedPolicy, deep_merge, load_policy
 from synthic.testing import ScriptedProvider, reply, text, tool_use
-from synthic_tui.app import COMMANDS, STATUS_DROPS, SynthicApp
+from synthic_tui import theme
+from synthic_tui.app import COMMANDS, SynthicApp
 from synthic_tui.board import Board, Step
+from synthic_tui.chrome import STATUS_DROPS
 from synthic_tui.theme import SPACE
 from synthic_tui.views import VIEWS, AgentCard, Entry, FleetColumn, Row, Stream
 
@@ -1031,3 +1033,15 @@ def test_the_end_of_the_conversation_stays_on_screen_when_the_list_gets_shorter(
             assert stream.scroll_y == stream.max_scroll_y
 
     asyncio.run(scenario())
+
+
+def test_style_lives_in_the_theme_and_the_sheet_alone() -> None:
+    marks = {char for glyph in (*theme.GLYPHS.values(), *(glyph for glyph, _ in theme.STATES.values())) for char in glyph if not char.isspace()}
+    solo = [mark for mark in marks if mark.isascii()]
+    shapes = [re.compile(f"[\"'] ?{re.escape(mark)} ?[\"']") for mark in solo]
+    folder = Path(__file__).resolve().parent.parent / "synthic_tui"
+    for name in ("views", "app", "chrome", "board"):
+        source = (folder / f"{name}.py").read_text(encoding="utf-8")
+        assert not re.search("#[0-9a-fA-F]{6}", source), name
+        assert not [mark for mark in marks - set(solo) if mark in source], name
+        assert not [shape.pattern for shape in shapes if shape.search(source)], name

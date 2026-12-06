@@ -24,24 +24,12 @@ from textual.widget import Widget
 from textual.widgets import Rule, Static
 
 from .board import LIVE, ROOT, AgentView, Board, Step, ticking
-from .theme import elapsed, money, number, seconds, state_mark
+from .chrome import badge
+from .theme import GLYPHS, MEASURES, TONES, elapsed, money, number, paint, seconds, state_mark, state_style
 
 VIEWS = {"column": "Column", "panes": "Panes", "fleet": "Fleet", "ledger": "Ledger"}
 SHOWN = 400
 """Steps a list keeps on screen; older ones stay in the journal and in ``synthic show``."""
-TAIL = 60
-"""Characters of the last output line shown beside a running command."""
-MEASURE = 100
-"""Columns a line of prose may take. Code blocks, tables and tool lines are not prose: they use the room there is."""
-CLIP = 8
-"""Lines of a message a list of steps shows when the full text is on screen beside it."""
-NAME = 8
-"""Columns the name of an agent takes before its entry, at least."""
-BARS = " ▁▂▃▄▅▆▇█"
-CHART = 40
-"""Steps a chart of the run shows at most, the last ones."""
-HEAD = 44
-"""Columns the figures of an agent take at most at the top of its lane, so a wide lane keeps them together."""
 
 
 class Empty(Static):
@@ -72,12 +60,12 @@ class FlatHeading(Heading):
 
 
 def narrow(options: ConsoleOptions) -> ConsoleOptions:
-    return options.update(max_width=min(options.max_width, MEASURE))
+    return options.update(max_width=min(options.max_width, MEASURES["prose"]))
 
 
 class FlatParagraph(Paragraph):
     def __rich_console__(self, console: Console, options: ConsoleOptions) -> RenderResult:
-        yield Constrain(self.text, MEASURE)
+        yield Constrain(self.text, MEASURES["prose"])
 
 
 class FlatList(ListElement):
@@ -135,14 +123,14 @@ class Prose(Markdown):
     def __init__(self, markup: str, tokens: dict[str, str], wrap_code: bool = True) -> None:
         super().__init__(literal(markup))
         self.wrap_code = wrap_code
-        ink, muted, sunken = tokens["ink"], tokens["ink-muted"], tokens["ground-sunken"]
+        ink, muted, code = paint(tokens, "text"), paint(tokens, "quiet"), paint(tokens, "code")
         plain = {f"markdown.{name}": ink for name in ("paragraph", "text", "strong", "em", "emph", "s", "item", "list")}
         heads = {f"markdown.h{level}": ink for level in range(1, 8)}
         self.theme = Theme({
             **plain, **heads, "markdown.h1.border": ink,
-            "markdown.code": f"{ink} on {sunken}", "markdown.code_block": f"{ink} on {sunken}",
+            "markdown.code": code, "markdown.code_block": code,
             "markdown.block_quote": muted, "markdown.item.bullet": muted, "markdown.item.number": muted,
-            "markdown.hr": tokens["hairline"], "markdown.link": muted, "markdown.link_url": muted,
+            "markdown.hr": paint(tokens, "rule"), "markdown.link": muted, "markdown.link_url": muted,
         })
 
     def __rich_console__(self, console: Console, options: ConsoleOptions) -> RenderResult:
@@ -153,14 +141,7 @@ class Prose(Markdown):
 
 def cut(text: str, width: int) -> str:
     flat = " ".join(text.split())
-    return flat if len(flat) <= width else flat[: max(0, width - 1)] + "…"
-
-
-def badge(state: str, tokens: dict[str, str], label: str = "") -> Text:
-    """A state as the design system writes it: glyph and word in the colour of the state, on its tile."""
-    glyph, colour = state_mark(state)
-    tile = tokens.get(f"{colour}-tile")
-    return Text(f"{glyph} {label or state}", style=f"{tokens[colour]} on {tile}" if tile else tokens[colour])
+    return flat if len(flat) <= width else flat[: max(0, width - 1)] + GLYPHS["more"]
 
 
 def name_of(board: Board, agent_id: str) -> str:
@@ -174,7 +155,7 @@ def name_of(board: Board, agent_id: str) -> str:
 
 def brief(line: str) -> str:
     """A tool line with every path cut to its last part, for the places where a line has little room."""
-    return " ".join("…/" + word.rsplit("/", 1)[1] if word.count("/") > 1 else word for word in line.split(" "))
+    return " ".join(GLYPHS["more"] + "/" + word.rsplit("/", 1)[1] if word.count("/") > 1 else word for word in line.split(" "))
 
 
 def headline(text: str) -> str:
@@ -194,14 +175,14 @@ def said(text: str, tokens: dict[str, str], clip: int = 0, wrap_code: bool = Tru
     if not clip or len(lines) <= clip:
         return Prose(text, tokens, wrap_code)
     more = len(lines) - clip
-    note = Text(f"… {more} more line{'' if more == 1 else 's'}", style=tokens["ink-faint"])
+    note = Text(f"{GLYPHS['more']} {more} more line{'' if more == 1 else 's'}", style=paint(tokens, "faint"))
     return Group(Prose(chr(10).join(lines[:clip]), tokens, wrap_code), note)
 
 
 def led(who: str, width: int, content: RenderableType, tokens: dict[str, str]) -> RenderableType:
     """An entry with the name of its agent in a column of its own, so every entry starts at the same place."""
     grid = Table.grid(padding=(0, 2))
-    grid.add_column(width=width, no_wrap=True, style=tokens["ink-muted"])
+    grid.add_column(width=width, no_wrap=True, style=paint(tokens, "quiet"))
     grid.add_column()
     grid.add_row(cut(who, width), content)
     return grid
@@ -211,15 +192,15 @@ def outcome(step: Step, tokens: dict[str, str], now: float) -> Text:
     """How a tool call stands: its age while it runs, that it went on as a job, or how it ended. A call that
     is not a command and went well says nothing: the line of the call is the whole news."""
     if step.result == "running":
-        return Text(f"running {ticking(now - step.ts)}", style=tokens["tide"])
+        return Text(f"running {ticking(now - step.ts)}", style=paint(tokens, "running"))
     if step.job:
         if step.result.endswith("running"):
-            return Text(f"still running as job {step.job} after {seconds(step.seconds or 0.0)}", style=tokens["sun"])
-        return Text(step.result, style=tokens["ink-muted"])
+            return Text(f"still running as job {step.job} after {seconds(step.seconds or 0.0)}", style=paint(tokens, "job"))
+        return Text(step.result, style=paint(tokens, "quiet"))
     if step.name != "sh" and step.result == "ok":
         return Text()
     took = f" in {seconds(step.seconds)}" if step.seconds is not None else ""
-    return Text(f"{step.result}{took}", style=tokens["down" if step.error else "ink-muted"])
+    return Text(f"{step.result}{took}", style=paint(tokens, "error" if step.error else "quiet"))
 
 
 class ToolLine:
@@ -232,41 +213,41 @@ class ToolLine:
     def __rich_console__(self, console: Console, options: ConsoleOptions) -> RenderResult:
         tokens, step, width = self.tokens, self.step, options.max_width
         taken = 2 + (self.how.cell_len + 2 if self.how.plain else 0)
-        line = Text("● ", style=tokens["tide"] if step.result == "running" else tokens["ink-muted"], no_wrap=True, overflow="ellipsis")
-        line.append(cut(self.call, max(8, min(MEASURE, width - taken))), style=tokens["ink-muted"])
+        mark = paint(tokens, "running" if step.result == "running" else "quiet")
+        line = Text(f"{GLYPHS['tool']} ", style=mark, no_wrap=True, overflow="ellipsis")
+        line.append(cut(self.call, max(8, min(MEASURES["prose"], width - taken))), style=paint(tokens, "quiet"))
         if self.how.plain:
             line.append("  ")
             line.append(self.how)
         left = width - line.cell_len - 2
         if step.tail and step.result == "running" and left >= 8:
-            line.append("  " + cut(step.tail, min(TAIL, left)), style=tokens["ink-faint"])
+            line.append("  " + cut(step.tail, min(MEASURES["tail"], left)), style=paint(tokens, "faint"))
         yield line
 
 
 def body(
-    step: Step, tokens: dict[str, str], who: str = "", plain: bool = False, now: float = 0.0, clip: int = 0, width: int = NAME
+    step: Step, tokens: dict[str, str], who: str = "", plain: bool = False, now: float = 0.0, clip: int = 0, width: int = MEASURES["name"]
 ) -> RenderableType:
     """One step as an entry of a conversation. ``who`` names its agent, in a column ``width`` wide; ``plain``
     is for a narrow list: paths of a tool line are shortened and code is cut, not folded; ``clip`` shortens what
     the model said."""
-    ink, muted = tokens["ink"], tokens["ink-muted"]
+    ink, muted = paint(tokens, "text"), paint(tokens, "quiet")
     content: RenderableType
     match step.kind:
         case "user":
-            content = Constrain(Text("> " + step.text, style=ink), MEASURE)
+            content = Constrain(Text(f"{GLYPHS['user']} {step.text}", style=ink), MEASURES["prose"])
         case "text":
             content = said(step.text, tokens, clip, not plain)
         case "tool":
             content = ToolLine(step, brief(step.text) if plain else step.text, outcome(step, tokens, now), tokens)
         case "question":
             open_ = step.result == "waiting"
-            content = Constrain(Text.assemble(("◆ ", tokens["clay"] if open_ else muted), (step.text, ink if open_ else muted)), MEASURE)
+            content = Constrain(Text.assemble((f"{GLYPHS['question']} ", paint(tokens, "question") if open_ else muted), (step.text, ink if open_ else muted)), MEASURES["prose"])
         case "end":
-            glyph, colour = state_mark(step.result)
-            mark = Text(f"{glyph} {step.result}", style=tokens[colour])
+            mark = Text(f"{state_mark(step.result)[0]} {step.result}", style=state_style(tokens, step.result, tile=False))
             content = Group(said(step.text, tokens, clip, not plain), mark) if step.text.strip() else mark
         case _:
-            content = Constrain(Text.assemble(("! ", tokens["sun"]), (step.text, muted)), MEASURE)
+            content = Constrain(Text.assemble((f"{GLYPHS['note']} ", paint(tokens, "warning")), (step.text, muted)), MEASURES["prose"])
     return led(who, width, content, tokens) if who else content
 
 
@@ -320,7 +301,7 @@ class Stream(VerticalScroll):
     def _body(self, step: Step) -> RenderableType:
         names = self.names()
         who = name_of(self.board, step.agent) if names else ""
-        width = min(max([NAME, *map(len, names)]), 2 * NAME)
+        width = min(max([MEASURES["name"], *map(len, names)]), 2 * MEASURES["name"])
         return body(step, self.app.tokens, who, self.plain, self.board.now(), self.clip, width)
 
     def renamed(self) -> None:
@@ -376,7 +357,7 @@ class Head(Widget):
         self.refresh()
 
     def render(self) -> Text:
-        width, muted = self.size.width, self.app.tokens["ink-muted"]
+        width, muted = self.size.width, paint(self.app.tokens, "quiet")
         note = cut(self.note, max(0, width - len(self.label) - 2))
         return Text(self.label + " " * max(1, width - len(self.label) - len(note)) + note, style=muted, no_wrap=True)
 
@@ -404,7 +385,7 @@ class Detail(Vertical):
         head = self.query_one(Head)
         if step is None:
             head.set("DETAIL")
-            self.query_one(".detail-text", Static).update(Text("Nothing selected", style=tokens["ink-faint"]))
+            self.query_one(".detail-text", Static).update(Text("Nothing selected", style=paint(tokens, "faint")))
             return
         head.set("DETAIL", f"{name_of(self.board, step.agent)}  #{step.n}  {time.strftime('%H:%M:%S', time.localtime(step.ts))}")
         self.draw(step, fetch=False)
@@ -423,16 +404,16 @@ class Detail(Vertical):
             return
         if step.kind == "question":
             open_ = step.result == "waiting"
-            mark = badge("waiting", tokens) if open_ else Text(step.result, style=tokens["ink-muted"])
-            waited = Text(f"  {elapsed(self.board.now() - step.ts)}" if open_ else "", style=tokens["ink-muted"])
-            reply = Text.assemble(("REPLY\n", tokens["ink-muted"]), ("/answer ", tokens["ink"]), ("and your reply", tokens["ink-muted"]))
-            parts = [Text.assemble(mark, waited), Text(), Text(step.text, style=tokens["ink"]), *([Text(), reply] if open_ else [])]
+            mark = badge("waiting", tokens) if open_ else Text(step.result, style=paint(tokens, "quiet"))
+            waited = Text(f"  {elapsed(self.board.now() - step.ts)}" if open_ else "", style=paint(tokens, "quiet"))
+            reply = Text.assemble(("REPLY\n", paint(tokens, "quiet")), ("/answer ", paint(tokens, "text")), ("and your reply", paint(tokens, "quiet")))
+            parts = [Text.assemble(mark, waited), Text(), Text(step.text, style=paint(tokens, "text")), *([Text(), reply] if open_ else [])]
             self.query_one(".detail-text", Static).update(Group(*parts))
             return
-        tones = {"ink": tokens["ink"], "muted": tokens["ink-muted"], "up": tokens["up"], "down": tokens["down"]}
         text = Text()
         for tone, line in self.board.detail(step, fetch)[:2000]:
-            text.append(line + "\n", style=tones[tone])
+            mark = f"{GLYPHS['tool']} " if tone == "call" else ""
+            text.append(f"{mark}{line}\n", style=paint(tokens, TONES[tone]))
         self.query_one(".detail-text", Static).update(text)
 
 
@@ -452,11 +433,11 @@ class Meters(Widget):
             track = max(4, width - 9)
             on = round(share * track)
             percent = f"{share * 100:.1f}".replace(".", ",") + " %"
-            text.append(label + " " * max(1, width - len(label) - len(figure)), style=tokens["ink-muted"])
-            text.append(figure + "\n", style=tokens["ink"])
-            text.append("▄" * on, style=tokens["sun"] if share >= 0.8 else tokens["ink-muted"])
-            text.append("▁" * (track - on), style=tokens["line-control"])
-            text.append(percent.rjust(width - track) + "\n\n", style=tokens["ink-muted"])
+            text.append(label + " " * max(1, width - len(label) - len(figure)), style=paint(tokens, "quiet"))
+            text.append(figure + "\n", style=paint(tokens, "text"))
+            text.append(GLYPHS["track_on"] * on, style=paint(tokens, "warning" if share >= MEASURES["alarm"] else "quiet"))
+            text.append(GLYPHS["track_off"] * (track - on), style=paint(tokens, "track"))
+            text.append(percent.rjust(width - track) + "\n\n", style=paint(tokens, "quiet"))
         return text
 
 
@@ -477,10 +458,10 @@ class AgentCard(Widget):
         mark = badge(view.state, tokens)
         model = self.app.model_of(view.id)
         text = Text(no_wrap=True)
-        text.append(name + " " * max(1, width - len(name) - len(cost)) + cost + "\n", style=tokens["ink"])
+        text.append(name + " " * max(1, width - len(name) - len(cost)) + cost + "\n", style=paint(tokens, "text"))
         text.append(pad)
         text.append(mark)
-        text.append(" " * max(1, width - len(pad) - len(mark.plain) - len(model)) + model, style=tokens["ink-muted"])
+        text.append(" " * max(1, width - len(pad) - len(mark.plain) - len(model)) + model, style=paint(tokens, "quiet"))
         return text
 
 
@@ -552,7 +533,7 @@ class PanesView(View):
                 yield Head("", classes="head talk")
                 yield Rule(classes="rule")
                 yield Empty("No steps yet", classes="no-steps")
-                yield Stream(self.board, plain=True, clip=CLIP)
+                yield Stream(self.board, plain=True, clip=MEASURES["clip"])
             yield Detail(self.board, meters=True, classes="dock")
 
     def sync(self) -> None:
@@ -629,34 +610,34 @@ class Totals(Widget):
         ]
         rows = [Text(no_wrap=True), Text(no_wrap=True), Text(no_wrap=True)]
         for cell in cells:
-            self.cell(rows, cell, tokens["ink"])
-        calls = board.calls[-CHART:]
+            self.cell(rows, cell, paint(tokens, "text"))
+        calls = board.calls[-MEASURES["chart"]:]
         if len(calls) > 1 and width - rows[0].cell_len >= 2 * (len(calls) + 6):
             costs = [cost for cost, _ in calls]
             limit = app.compact_limit(ROOT) or max(context for _, context in calls) or 1
             fills = [context / limit for _, context in calls]
             dear = max(costs)
             self.chart(rows, "COST PER STEP", [cost / dear if dear else 0.0 for cost in costs], f"dearest {money(dear)}", 2.0)
-            self.chart(rows, "CONTEXT PER STEP", fills, f"fullest {max(fills) * 100:.0f} % of {number(limit)}", 0.8)
+            self.chart(rows, "CONTEXT PER STEP", fills, f"fullest {max(fills) * 100:.0f} % of {number(limit)}", MEASURES["alarm"])
         return Text(chr(10)).join(rows)
 
     def cell(self, rows: list[Text], parts: tuple[str, str, str], tone: str) -> None:
         size = max(len(part) for part in parts) + 3
-        muted = self.app.tokens["ink-muted"]
+        muted = paint(self.app.tokens, "quiet")
         for row, part, style in zip(rows, parts, (muted, tone, muted)):
             row.append(part.ljust(size), style=style)
 
     def chart(self, rows: list[Text], label: str, shares: list[float], note: str, alarm: float) -> None:
-        """One bar per step, the last ``CHART`` of them, each a share of the tallest it can be. A bar at or over
+        """One bar per step, the last ``MEASURES["chart"]`` of them, each a share of the tallest it can be. A bar at or over
         ``alarm`` is drawn in the colour of a warning: a step that filled the context."""
         tokens = self.app.tokens
         size = max(len(label), len(shares), len(note)) + 3
-        rows[0].append(label.ljust(size), style=tokens["ink-muted"])
+        rows[0].append(label.ljust(size), style=paint(tokens, "quiet"))
         for share in shares:
-            bar = BARS[max(1, min(8, round(share * 8)))]
-            rows[1].append(bar, style=tokens["sun"] if share >= alarm else tokens["ink"])
+            bar = GLYPHS["bars"][max(1, min(8, round(share * 8)))]
+            rows[1].append(bar, style=paint(tokens, "warning" if share >= alarm else "text"))
         rows[1].append(" " * (size - len(shares)))
-        rows[2].append(note.ljust(size), style=tokens["ink-muted"])
+        rows[2].append(note.ljust(size), style=paint(tokens, "quiet"))
 
 
 class FleetColumn(Vertical):
@@ -679,9 +660,9 @@ class FleetHead(Widget):
         self.board, self.view = board, view
 
     def render(self) -> Text:
-        app, view, width = self.app, self.view, min(self.size.width, HEAD)
+        app, view, width = self.app, self.view, min(self.size.width, MEASURES["head"])
         tokens = app.tokens
-        tone = tokens["ink" if view.id == app.focus_agent else "ink-muted"]
+        tone = paint(tokens, "text" if view.id == app.focus_agent else "quiet")
         mark = badge(view.state, tokens)
         name = cut(name_of(self.board, view.id), width - len(mark.plain) - 1)
         model, cost = cut(app.model_of(view.id, effort=True), width - 10), money(view.cost)
@@ -691,9 +672,9 @@ class FleetHead(Widget):
         text = Text(no_wrap=True)
         text.append(name + " " * max(1, width - len(name) - len(mark.plain)), style=tone)
         text.append(mark)
-        text.append("\n" + model + " " * max(1, width - len(model) - len(cost)), style=tokens["ink-muted"])
+        text.append("\n" + model + " " * max(1, width - len(model) - len(cost)), style=paint(tokens, "quiet"))
         text.append(cost, style=tone)
-        text.append("\n" + steps + " " * max(1, width - len(steps) - len(context)) + context, style=tokens["ink-muted"])
+        text.append("\n" + steps + " " * max(1, width - len(steps) - len(context)) + context, style=paint(tokens, "quiet"))
         return text
 
 
@@ -763,7 +744,7 @@ class FleetView(View):
         self.query_one(Totals).refresh()
 
 
-COLUMNS = (("TIME", 5, False), ("AGENT", 8, False), ("#", 4, True), ("ACTION", 0, False), ("RESULT", 14, False), ("DURATION", 8, True), ("COST", 8, True))
+COLUMNS = MEASURES["ledger"]
 """Name, width and whether it is a figure, set to the right. ``ACTION`` takes the room that is left."""
 
 
@@ -785,7 +766,7 @@ def ledger_cells(width: int, cells: list[tuple[str, str]], several: bool) -> Tex
 
 class LedgerHead(Widget):
     def render(self) -> Text:
-        muted = self.app.tokens["ink-muted"]
+        muted = paint(self.app.tokens, "quiet")
         return ledger_cells(self.size.width, [(name, muted) for name, _, _ in COLUMNS], len(self.app.board.agents) > 1)
 
 
@@ -799,21 +780,21 @@ class Row(Widget):
 
     def render(self) -> Text:
         tokens, step = self.app.tokens, self.step
-        ink, muted = tokens["ink"], tokens["ink-muted"]
+        ink, muted = paint(tokens, "text"), paint(tokens, "quiet")
         first = brief(step.text.strip().splitlines()[0]) if step.kind == "tool" and step.text.strip() else headline(step.text)
-        action = {"user": "> " + first, "question": "◆ " + first, "note": "! " + first}.get(step.kind, first)
+        action = {kind: f"{GLYPHS[kind]} {first}" for kind in ("user", "question", "note")}.get(step.kind, first)
         result, tone = step.result, muted
         took = seconds(step.seconds) if step.seconds is not None else ""
         if step.kind == "tool" and step.result == "running":
-            tone, took = tokens["tide"], ticking(self.board.now() - step.ts)
+            tone, took = paint(tokens, "running"), ticking(self.board.now() - step.ts)
         elif step.job and step.result.endswith("running"):
-            tone = tokens["sun"]
+            tone = paint(tokens, "job")
         elif step.kind == "question" and step.result == "waiting":
-            result, tone = badge("waiting", tokens).plain, str(badge("waiting", tokens).style)
+            result, tone = badge("waiting", tokens).plain, state_style(tokens, "waiting")
         elif step.kind == "end":
-            result, tone = badge(step.result, tokens).plain, str(badge(step.result, tokens).style)
+            result, tone = badge(step.result, tokens).plain, state_style(tokens, step.result)
         elif step.error:
-            tone = tokens["down"]
+            tone = paint(tokens, "error")
         return ledger_cells(self.size.width, [
             (time.strftime("%H:%M", time.localtime(step.ts)), muted),
             (name_of(self.board, step.agent), muted),
