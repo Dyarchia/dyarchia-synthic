@@ -19,6 +19,8 @@ from synthic.journal import (
     pending_intents,
     prune,
     read_records,
+    rename_run,
+    run_name,
 )
 from synthic.types import JournalSettings, Record
 
@@ -243,3 +245,15 @@ def test_prune_is_a_no_op_without_retention(tmp_path: Path) -> None:
     old = make_run(cfg, "old", 400)
     assert prune(cfg) == 0
     assert old.exists()
+
+
+def test_a_run_takes_a_name_without_counting_as_activity(tmp_path: Path) -> None:
+    cfg = settings(tmp_path, retention_days=7)
+    old = make_run(cfg, "old", 30)
+    new = make_run(cfg, "new", 0)
+    assert run_name(old) == ""
+    assert rename_run(old, "  the  migration" + chr(10) + "plan " + "x" * 200) == ("the migration plan " + "x" * 200)[:80]
+    assert rename_run(old, "migration") == "migration" and run_name(old) == "migration"
+    assert [p.name for p in list_runs(cfg)] == ["new", "old"]
+    assert prune(cfg) == 1
+    assert rename_run(new, "") == "" and run_name(new) == "" and new.exists()

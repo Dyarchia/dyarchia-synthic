@@ -32,7 +32,7 @@ from textual.widgets.option_list import Option
 from synthic import __version__
 from synthic.agents import Runtime, allowance_of
 from synthic.cli import clock, short, summarize
-from synthic.journal import agents_in, is_alive, list_runs, read_records
+from synthic.journal import NAME_LIMIT, agents_in, is_alive, list_runs, read_records, rename_run, run_name
 from synthic.loop import Question
 from synthic.policy import LoadedPolicy, deep_merge
 from synthic.transcript import markdown
@@ -48,18 +48,28 @@ COMMANDS = {
     "help": "show the commands and the keys",
     "clear": "start a new conversation",
     "resume": "open an earlier run and continue it",
+    "rename": "give this run a name",
     "model": "choose the model of the next tasks",
     "effort": "choose the effort of the next tasks",
-    "instructions": "show or switch the repo files AGENTS.md and CLAUDE.md: /instructions [on|off]",
-    "view": "choose how the run is drawn: /view [column|panes|fleet|ledger]",
+    "instructions": "show or switch the repo instruction files",
+    "view": "choose how the run is drawn",
     "stop": "stop the run that is working",
-    "redirect": "stop the current step and give a new direction: /redirect <text>",
-    "answer": "answer an open question: /answer [id] <text>",
-    "context": "show how full the context is and when it compacts",
+    "redirect": "stop the current step, give a new direction",
+    "answer": "answer an open question",
+    "context": "show how full the context is",
     "cost": "show what this run has spent",
-    "export": "save this run as a Markdown file: /export [file]",
+    "export": "save this run as a Markdown file",
     "exit": "leave Synthic",
 }
+USAGE = {
+    "rename": "<name>",
+    "instructions": "[on|off]",
+    "view": "[column|panes|fleet|ledger]",
+    "redirect": "<text>",
+    "answer": "[id] <text>",
+    "export": "[file]",
+}
+"""What a command takes after its name. The menu shows the short description alone; the help adds this."""
 ALIASES = {"new": "clear", "reset": "clear", "continue": "resume", "runs": "resume", "quit": "exit"}
 EFFORTS = ("low", "medium", "high", "xhigh", "max")
 PICKERS = ("resume", "model", "effort", "view")
@@ -79,6 +89,8 @@ RUNS_SHOWN = 30
 QUIT_WINDOW = 2.0
 QUIT_GRACE = 3.0
 HELP_CHROME = 10
+MENU_WIDTH = 64
+"""Columns of the command menu, its padding and its scrollbar included."""
 TABS_WIDTH = sum(len(label) + 2 for label in VIEWS.values()) + len(VIEWS)
 """Columns the tabs take in the status line: each label with a space on both sides, and one space after it."""
 PAGE_MARGIN = 4
@@ -132,6 +144,22 @@ def fitted(items: dict[str, Text], room: int, rule: Text) -> Text:
             break
         keep.pop(name, None)
     return rule.join(keep.values())
+
+
+def usage(name: str) -> str:
+    """How a command is written, in full: ``/answer [id] <text>``."""
+    return f"/{name} {USAGE[name]}" if name in USAGE else f"/{name}"
+
+
+def menu_row(name: str, tokens: dict[str, str]) -> Text:
+    """A command in the menu: its name, what it does, and the other words that mean it at the right edge."""
+    left = f"/{name:<13} {COMMANDS[name]}"
+    other = " ".join(alias for alias, target in ALIASES.items() if target == name)
+    room = MENU_WIDTH - 3
+    row = Text(left, no_wrap=True)
+    if other:
+        row.append(" " * max(2, room - len(left) - len(other)) + other, style=tokens["ink-faint"])
+    return row
 
 
 def remembered() -> str:
@@ -215,10 +243,12 @@ class SynthicApp(App[None]):
     #notice-more { height: 1; color: $ink-faint; display: none; }
     #menu {
         height: auto; max-height: 12; max-width: 96; margin-top: 1; padding: 0 1; display: none;
-        background: $ground-raised; border: round $hairline; border-top: round $ink-faint;
+        background: $ground-raised; border: none;
     }
+    #menu.commands { max-width: 64; }
     #menu > .option-list--option-highlighted { background: $ground-selected; color: $ink; text-style: none; }
     #entry { height: 2; margin-top: 1; border-bottom: solid $line-control; }
+    #entry.under { margin-top: 0; }
     #prompt { width: auto; color: $ink-muted; }
     #box, #box:focus { width: 1fr; height: 1; padding: 0; border: none; background: transparent; }
     #box > .input--placeholder, #box > .input--suggestion { color: $ink-faint; }
@@ -261,11 +291,13 @@ class SynthicApp(App[None]):
         self.sent: list[str] = []
         self.recall = 0
         self.menu_mode: str | None = None
-        self.options: list[tuple[str, str]] = []
+        self.options: list[tuple[str, Any]] = []
         self.leave_at = 0.0
         self.leave_key = ""
         self.leaving = False
         self.help_open = False
+        self.label = ""
+        """The name of the open run, or the one waiting for the run the next message starts."""
 
     @property
     def tokens(self) -> dict[str, str]:
@@ -414,7 +446,7 @@ class SynthicApp(App[None]):
         role = policy.roles.get(view.role if view and view.role else policy.initial_role)
         if role is None:
             return ""
-        return f"{role.model} · {role.effort or 'default'}" if effort else str(role.model)
+        return f"{role.model} {role.effort or 'default'}" if effort else str(role.model)
 
     def elapsed(self) -> float:
         if self.state == "working":
@@ -493,9 +525,9 @@ class SynthicApp(App[None]):
         cue.display = self.help_open and scroll.max_scroll_y > 0
         if cue.display:
             if scroll.max_scroll_y - scroll.scroll_y >= 1:
-                text = "▼ more below · Up and Down, PageUp and PageDown or the wheel scroll · Esc closes"
+                text = "▼ more below: Up, Down, PageUp, PageDown or the wheel scroll, Esc closes"
             else:
-                text = "▲ end of the list · Esc closes"
+                text = "▲ end of the list, Esc closes"
             cue.update(text)
 
     def on_resize(self) -> None:
@@ -548,6 +580,8 @@ class SynthicApp(App[None]):
         resumed = self.run_id is not None
         self.run_id = self.runtime.run_id
         self.board.run_dir = self.runtime.run_dir
+        if self.label and not resumed:
+            rename_run(self.runtime.run_dir, self.label)
         self.state, self.started = "working", time.monotonic()
         self.focus_agent = ROOT
         self.board.said(text)
@@ -583,6 +617,7 @@ class SynthicApp(App[None]):
             return
         self.clear()
         self.board.load(run_dir)
+        self.label = run_name(run_dir)
         self.current().rebuild()
         if self.board.steps:
             self.select(self.board.steps[-1], follow=True)
@@ -594,7 +629,7 @@ class SynthicApp(App[None]):
         self.refresh_status()
 
     def clear(self) -> None:
-        self.run_id, self.runtime, self.state = None, None, "idle"
+        self.run_id, self.runtime, self.state, self.label = None, None, "idle", ""
         self.transcript.clear()
         self.board.reset()
         self.refresh_ask()
@@ -656,7 +691,9 @@ class SynthicApp(App[None]):
         runtime = self.runtime if self.running() else None
         match word:
             case "help":
-                rows = "\n".join(f"  /{name:<13} {about}" for name, about in COMMANDS.items())
+                rows = "\n".join(
+                    f"  /{name:<13} {about}" + (f": {usage(name)}" if name in USAGE else "") for name, about in COMMANDS.items()
+                )
                 keys = "\n".join(f"  {key:<9} {about}" for key, about in HELP_KEYS)
                 self.say(f"Commands\n{rows}\n\nKeys\n{keys}", scrollable=True)
             case "exit":
@@ -673,6 +710,8 @@ class SynthicApp(App[None]):
                 self.pick(word, rest)
             case "resume" | "model" | "effort" | "view":
                 self.open_picker(word)
+            case "rename":
+                self.rename(rest)
             case "stop":
                 self.stop_run()
             case "redirect" if runtime is not None and rest:
@@ -680,7 +719,7 @@ class SynthicApp(App[None]):
             case "answer" if runtime is not None and rest:
                 self.answer(runtime, rest)
             case "redirect" | "answer":
-                self.say(f"/{word} works while a run is working: {COMMANDS[word]}")
+                self.say(f"/{word} works while a run is working: {usage(word)}")
             case "cost":
                 self.say(self.cost())
             case "context":
@@ -689,6 +728,25 @@ class SynthicApp(App[None]):
                 self.export(rest)
             case _:
                 self.say(f"Unknown command /{word}. /help lists the commands.", "bad")
+
+    def rename(self, name: str) -> None:
+        """``/rename <name>`` names the open run; before the first message it names the run that message starts.
+        The name is a label for the lists of runs: it never reaches the model."""
+        if not name:
+            self.say(f"This run is called {self.label!r}. {usage('rename')} changes it." if self.label else f"Usage: {usage('rename')}")
+            return
+        run_dir = self.board.run_dir
+        if run_dir is None:
+            self.label = " ".join(name.split())[:NAME_LIMIT]
+            self.say(f"The next run will be called {self.label!r}.")
+        else:
+            try:
+                self.label = rename_run(run_dir, name)
+            except OSError as error:
+                self.say(f"Cannot rename the run: {error}", "bad")
+                return
+            self.say(f"This run is now called {self.label!r}.")
+        self.refresh_status()
 
     def instructions(self, rest: str) -> None:
         """``/instructions`` lists the repo files that would load; ``on`` and ``off`` switch ``instructions.load_repo_files``
@@ -842,7 +900,7 @@ class SynthicApp(App[None]):
         match mode:
             case "resume":
                 runs = [summarize(path) for path in list_runs(policy.journal)[:RUNS_SHOWN]]
-                options = [(r.run_id, f"{clock(r.started, '%d/%m %H:%M')}  {r.status:<10} {short(r.task, 80)}") for r in runs]
+                options = [(r.run_id, f"{clock(r.started, '%d/%m %H:%M')}  {r.status:<10} {short(r.label, 80)}") for r in runs]
             case "model":
                 options = [(alias, f"{alias:<10} {spec.id}") for alias, spec in policy.models.items()]
             case "view":
@@ -855,21 +913,24 @@ class SynthicApp(App[None]):
         self.query_one("#box", Input).placeholder = "Choose with Up and Down, Enter picks, Esc cancels; type to filter"
         self.open_menu(mode, options)
 
-    def open_menu(self, mode: str, options: list[tuple[str, str]]) -> None:
+    def open_menu(self, mode: str, options: list[tuple[str, Any]]) -> None:
         self.menu_mode, self.options = mode, options
         self.fill_menu(options)
 
-    def fill_menu(self, options: list[tuple[str, str]]) -> None:
+    def fill_menu(self, options: list[tuple[str, Any]]) -> None:
         menu = self.query_one("#menu", OptionList)
         menu.clear_options()
         menu.add_options([Option(label, id=key) for key, label in options])
         menu.display = bool(options)
+        menu.set_class(self.menu_mode == "commands", "commands")
         menu.highlighted = 0 if options else None
+        self.query_one("#entry").set_class(bool(options), "under")
         self.query_one("#views").set_class(bool(options), "veiled")
 
     def close_menu(self) -> None:
         self.menu_mode, self.options = None, []
         self.query_one("#menu", OptionList).display = False
+        self.query_one("#entry").remove_class("under")
         self.query_one("#views").remove_class("veiled")
         self.query_one("#box", Input).placeholder = PLACEHOLDER
 
@@ -888,7 +949,7 @@ class SynthicApp(App[None]):
             typed = value[1:]
             names = [name for name in COMMANDS if name.startswith(typed)]
             names += [name for alias, name in ALIASES.items() if alias.startswith(typed) and name not in names]
-            found = [(name, f"/{name:<13} {COMMANDS[name]}") for name in names]
+            found = [(name, menu_row(name, self.tokens)) for name in names]
             self.menu_mode, self.options = "commands", found
             self.fill_menu(found)
         elif self.menu_mode == "commands":
@@ -1086,7 +1147,8 @@ class SynthicApp(App[None]):
             limit = self.compact_limit(self.focus_agent)
             if view is not None and limit:
                 items["context"] = Text(f"context {number(view.context)}/{number(limit)}", style=muted)
-            items["steps"] = Text(f"{number(sum(v.calls for v in self.board.agents.values()))} steps", style=muted)
+            count = sum(v.calls for v in self.board.agents.values())
+            items["steps"] = Text(f"{number(count)} step{'' if count == 1 else 's'}", style=muted)
             live = [v for v in self.board.agents.values() if v.state in LIVE]
             if len(self.board.agents) > 1:
                 items["agents"] = Text(f"{len(live)} of {len(self.board.agents)} agents", style=muted)
@@ -1095,10 +1157,10 @@ class SynthicApp(App[None]):
         if jobs := len(self.board.jobbed()):
             items["jobs"] = Text(f"{jobs} job{'s' if jobs > 1 else ''} running", style=tokens["sun"])
         if self.run_id:
-            items["run"] = Text(f"run {self.run_id}", style=muted)
-        rule = Text(" │ ", style=tokens["ink-faint"])
-        room = self.size.width - PAGE_MARGIN - TABS_WIDTH - 2
-        line = Text.assemble(("│ ", tokens["ink-faint"]), fitted(items, room, rule))
+            items["run"] = Text(self.label or f"run {self.run_id}", style=muted)
+        rule = Text(" │ ", style=tokens["hairline"])
+        room = self.size.width - PAGE_MARGIN - TABS_WIDTH - 1
+        line = Text.assemble(" ", fitted(items, room, rule))
         line.no_wrap = True
         line.overflow = "ellipsis"
         self.query_one("#stats", Static).update(line)

@@ -26,6 +26,8 @@ from synthic.types import JournalSettings, Record
 
 JOURNAL_FILE = "journal.jsonl"
 ALIVE_FILE = "alive"
+NAME_FILE = "name"
+NAME_LIMIT = 80
 HEARTBEAT_SECONDS = 5.0
 """How often a live runtime rewrites ``<run_dir>/alive``; ``is_alive`` allows three missed beats by default."""
 MASK = "[masked]"
@@ -214,6 +216,31 @@ def is_alive(run_dir: Path, max_age: float = 15.0) -> bool:
         return time.time() - (Path(run_dir) / ALIVE_FILE).stat().st_mtime <= max_age
     except OSError:
         return False
+
+
+def run_name(run_dir: Path) -> str:
+    """The name a person gave this run, or ``""``."""
+    try:
+        return (Path(run_dir) / NAME_FILE).read_text(encoding="utf-8").strip()
+    except OSError:
+        return ""
+
+
+def rename_run(run_dir: Path, name: str) -> str:
+    """Give the run a name (one line, at most ``NAME_LIMIT`` characters) and return it; an empty one removes it.
+
+    A name is a label, not activity: the folder keeps its modification time, so a renamed run neither moves
+    in the list of runs nor lives longer under ``retention_days``.
+    """
+    run_dir = Path(run_dir)
+    name = " ".join(name.split())[:NAME_LIMIT]
+    before = run_dir.stat()
+    if name:
+        (run_dir / NAME_FILE).write_text(name, encoding="utf-8")
+    else:
+        (run_dir / NAME_FILE).unlink(missing_ok=True)
+    os.utime(run_dir, ns=(before.st_atime_ns, before.st_mtime_ns))
+    return name
 
 
 def pending_intents(records: Iterable[Record]) -> list[Record]:

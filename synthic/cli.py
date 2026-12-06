@@ -38,7 +38,7 @@ from . import __version__
 from .agents import Runtime
 from .checkpoints import describe as describe_checkpoint
 from .checkpoints import rewind
-from .journal import agents_in, ended, is_alive, list_runs, prune, read_records
+from .journal import agents_in, ended, is_alive, list_runs, prune, read_records, run_name
 from .loop import AgentResult
 from .media import MediaError
 from .media import load as load_media
@@ -637,6 +637,12 @@ class RunInfo:
     steps: int
     cost: float
     task: str
+    name: str = ""
+
+    @property
+    def label(self) -> str:
+        """What a list calls the run: its name when it has one, its first task otherwise."""
+        return self.name or self.task
 
 
 def summarize(run_dir: Path) -> RunInfo:
@@ -655,6 +661,7 @@ def summarize(run_dir: Path) -> RunInfo:
         steps,
         cost,
         short(str(start.data.get("task", "")), 400) if start else "",
+        run_name(run_dir),
     )
 
 
@@ -672,7 +679,7 @@ def cmd_runs(args: argparse.Namespace, factory: ProviderFactory | None) -> int:
     id_width = max(len(i.run_id) for i in infos)
     rows = [("RUN".ljust(id_width), "WHEN".ljust(16), "STATUS".ljust(10), "STEPS".rjust(5), "COST".rjust(8), "TASK")]
     rows += [
-        (i.run_id.ljust(id_width), clock(i.started), i.status.ljust(10), str(i.steps).rjust(5), f"${i.cost:.4f}".rjust(8), i.task)
+        (i.run_id.ljust(id_width), clock(i.started), i.status.ljust(10), str(i.steps).rjust(5), f"${i.cost:.4f}".rjust(8), i.label)
         for i in infos
     ]
     room = max(20, width - (id_width + 16 + 10 + 5 + 8 + 10))

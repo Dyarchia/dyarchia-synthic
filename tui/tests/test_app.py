@@ -16,6 +16,7 @@ from textual.widgets import Input, OptionList, Static
 
 from synthic import __version__, proc
 from synthic.cli import TUI_DEFAULTS
+from synthic.journal import run_name
 from synthic.policy import LoadedPolicy, deep_merge, load_policy
 from synthic.testing import ScriptedProvider, reply, text, tool_use
 from synthic_tui.app import COMMANDS, STATUS_DROPS, SynthicApp
@@ -152,7 +153,7 @@ def test_a_slash_line_is_a_command_and_never_a_task(world: tuple[Path, Any]) -> 
             await send(pilot, "/model other")
             assert said(app, "Model is now other for role lead.") and "other" in status(app)
             await send(pilot, "/effort high")
-            assert "other · high" in status(app)
+            assert "other high" in status(app)
             await send(pilot, "/effort enormous")
             assert said(app, "No effort 'enormous'")
             await send(pilot, "/nonsense and more")
@@ -209,7 +210,7 @@ def test_the_menu_completes_commands_and_picks_a_run_to_continue(world: tuple[Pa
             box, menu = app.query_one("#box", Input), app.query_one("#menu", OptionList)
             box.value = "/re"
             await pilot.pause(0.05)
-            assert menu.display and [menu.get_option_at_index(i).id for i in range(menu.option_count)] == ["resume", "redirect", "clear"]
+            assert menu.display and [menu.get_option_at_index(i).id for i in range(menu.option_count)] == ["resume", "rename", "redirect", "clear"]
             assert app.query_one("#views").has_class("veiled")
             await pilot.press("tab")
             assert box.value == "/resume "
@@ -923,5 +924,38 @@ def test_a_slow_command_is_seen_ticking_with_its_last_line_and_settles_to_its_ti
             assert final is not None and final >= 3.0
             last = rows_text(app, "column").splitlines()[-2]
             assert "running" not in last and f"ok in {final:.1f}".replace(".", ",") in last
+
+    asyncio.run(scenario())
+
+
+def test_rename_names_the_open_run_and_the_one_about_to_start(world: tuple[Path, Any]) -> None:
+    project, load = world
+    provider = ScriptedProvider([done("First run."), done("Second run.")])
+
+    async def scenario() -> None:
+        app = SynthicApp(project, load, lambda: provider)
+        async with app.run_test(size=(200, 40)) as pilot:
+            await send(pilot, "/rename")
+            assert "Usage: /rename <name>" in app.transcript[-1]
+            await send(pilot, "/rename  the plan ")
+            assert app.label == "the plan" and app.board.run_dir is None
+            await send(pilot, "one")
+            await settle(app, pilot)
+            first = app.board.run_dir
+            assert run_name(first) == "the plan" and "the plan" in status(app) and app.run_id not in status(app)
+            await send(pilot, "/rename migration")
+            assert run_name(first) == "migration" and "migration" in status(app)
+            await send(pilot, "/new")
+            assert app.label == ""
+            await send(pilot, "two")
+            await settle(app, pilot)
+            assert run_name(app.board.run_dir) == "" and f"run {app.run_id}" in status(app)
+            await send(pilot, "/resume")
+            menu = app.query_one("#menu", OptionList)
+            labels = [str(menu.get_option_at_index(i).prompt) for i in range(menu.option_count)]
+            assert any("migration" in label for label in labels) and any("two" in label for label in labels)
+            await pilot.press("escape")
+            await send(pilot, f"/resume {first.name}")
+            assert app.label == "migration"
 
     asyncio.run(scenario())
