@@ -13,7 +13,6 @@ from typing import Any
 from rich.console import Console, ConsoleOptions, Group, RenderableType, RenderResult
 from rich.constrain import Constrain
 from rich.cells import cell_len
-from rich.segment import Segment
 from rich.markdown import BlockQuote, CodeBlock, Heading, ListElement, Markdown, Paragraph
 from rich.table import Table
 from rich.text import Text
@@ -199,26 +198,6 @@ def said(text: str, tokens: dict[str, str], clip: int = 0, wrap_code: bool = Tru
     return Group(Prose(chr(10).join(lines[:clip]), tokens, wrap_code), note)
 
 
-class Spoken:
-    """What the model says, behind a mark in ink: a reader tells it from a message of the human, which sits on a
-    band, and from a tool call, whose mark is muted. Its lines keep their own width, so a code block stays a
-    rectangle around its text."""
-
-    def __init__(self, content: RenderableType, tokens: dict[str, str]) -> None:
-        self.content, self.tokens = content, tokens
-
-    def __rich_console__(self, console: Console, options: ConsoleOptions) -> RenderResult:
-        inner = options.update(width=max(1, options.max_width - 2))
-        for at, line in enumerate(console.render_lines(self.content, inner, pad=False)):
-            yield Segment("● " if at == 0 else "  ", console.get_style(self.tokens["ink"]))
-            yield from line
-            yield Segment.line()
-
-
-def spoken(content: RenderableType, tokens: dict[str, str]) -> RenderableType:
-    return Spoken(content, tokens)
-
-
 def led(who: str, width: int, content: RenderableType, tokens: dict[str, str]) -> RenderableType:
     """An entry with the name of its agent in a column of its own, so every entry starts at the same place."""
     grid = Table.grid(padding=(0, 2))
@@ -276,7 +255,7 @@ def body(
         case "user":
             content = Constrain(Text("> " + step.text, style=ink), MEASURE)
         case "text":
-            content = spoken(said(step.text, tokens, clip, not plain), tokens)
+            content = said(step.text, tokens, clip, not plain)
         case "tool":
             content = ToolLine(step, brief(step.text) if plain else step.text, outcome(step, tokens, now), tokens)
         case "question":
@@ -285,7 +264,7 @@ def body(
         case "end":
             glyph, colour = state_mark(step.result)
             mark = Text(f"{glyph} {step.result}", style=tokens[colour])
-            content = spoken(Group(said(step.text, tokens, clip, not plain), mark), tokens) if step.text.strip() else mark
+            content = Group(said(step.text, tokens, clip, not plain), mark) if step.text.strip() else mark
         case _:
             content = Constrain(Text.assemble(("! ", tokens["sun"]), (step.text, muted)), MEASURE)
     return led(who, width, content, tokens) if who else content
